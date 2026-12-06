@@ -89,7 +89,7 @@ impl Settings<'_> {
         Ok(())
     }
 }
-const METADATA: &[&str] = &[
+pub(super) const METADATA: &[&str] = &[
     "Version",
     "ProcessVersion",
     "HasSettings",

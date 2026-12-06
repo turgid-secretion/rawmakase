@@ -102,10 +102,10 @@ pub use opener::{FileReaders, Opener};
 pub use rule_inputs::{KeywordNode, RuleTexts};
 pub use sequences::SavedSequence;
 pub use sidecar::{
-    RawXmpReader, SidecarAcquire, SidecarGuard, SidecarNaming, SidecarReport, SidecarSettings,
-    SidecarSnapshot, WriteOutcome as SidecarWriteOutcome, WriteTarget as SidecarWriteTarget,
-    read_file as read_file_metadata, sidecars, write_file as write_sidecar_file,
-    write_target as sidecar_write_target,
+    AdobeDevelop, RawXmpReader, SidecarAcquire, SidecarGuard, SidecarNaming, SidecarReport,
+    SidecarSettings, SidecarSnapshot, WriteOutcome as SidecarWriteOutcome,
+    WriteTarget as SidecarWriteTarget, read_file as read_file_metadata, sidecars,
+    write_file as write_sidecar_file, write_target as sidecar_write_target,
 };
 pub use snapshots::{Snapshot, SnapshotSettings};
 pub use stacks::{

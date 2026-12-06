@@ -609,3 +609,180 @@ fn a_listing_finds_the_sidecars_the_file_system_finds() {
     assert_eq!(settles("f.NEF.xmp"), None);
     assert!(Listing::read(&d.join("missing")).is_none());
 }
+
+/// A sidecar holding Camera Raw develop settings as LRTimelapse writes them:
+/// in attributes, with no `photoshop:SidecarForExtension`.
+fn develop_xmp(exposure: &str) -> String {
+    xmp(
+        &format!(
+            r#"xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmp:Rating="4"
+            crs:ProcessVersion="15.4" crs:HasSettings="True" crs:Exposure2012="{exposure}""#
+        ),
+        "",
+    )
+}
+/// A folder of copies of the synthetic chart DNG named `names`, not yet in a
+/// catalog.
+fn chart_folder(names: &[&str]) -> Result<(tempfile::TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    let chart =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-d65.dng");
+    for name in names {
+        std::fs::copy(&chart, folder.join(name))?;
+    }
+    Ok((dir, folder))
+}
+/// The edit photo `id` at `path` is developed with, resolved as Develop,
+/// previews and Export resolve it.
+fn developed(cat: &Catalog, id: PhotoId, path: &Path) -> Result<crate::edits::Resolved> {
+    let metadata = crate::camera_data::Metadata {
+        make: "RAWmakase".into(),
+        model: "Synthetic D65".into(),
+        width: 64,
+        height: 64,
+        wb: [2., 1., 1.5],
+        daylight_wb: [2., 1., 1.5],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
+    crate::edits::resolve(
+        &cat.edit_record(id)?,
+        path,
+        &metadata,
+        &profiles,
+        &crate::raw_defaults::DevelopDefaults::default(),
+    )
+}
+
+#[test]
+fn adding_a_folder_reads_a_sidecars_develop_settings_as_the_photos_lightroom_edit() -> Result<()> {
+    use crate::edits::Origin;
+    let (dir, folder) = chart_folder(&["a.dng", "b.dng"])?;
+    std::fs::write(folder.join("a.xmp"), develop_xmp("+0.50"))?;
+    // Descriptive metadata alone is no edit.
+    std::fs::write(folder.join("b.xmp"), xmp(r#"xmp:Rating="2""#, ""))?;
+    let mut cat = Catalog::create(&dir.path().join("c.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let (a, b) = (id_of(&cat, "a.dng")?, id_of(&cat, "b.dng")?);
+
+    assert!(cat.has_edit(a)?);
+    let resolved = developed(&cat, a, &folder.join("a.dng"))?;
+    assert_eq!(resolved.origin, Origin::Lightroom);
+    assert_eq!(resolved.recipe.exposure, 0.5);
+    // The packet is kept as read, and its other metadata is still read.
+    assert_eq!(
+        cat.adobe_develop(&[a])?[0].settings.as_deref(),
+        Some(develop_xmp("+0.50").as_str())
+    );
+    assert_eq!(cat.photos()?.iter().find(|p| p.id == a).unwrap().rating, 4);
+    assert!(cat.edit_facts()?[&a].adjusted);
+
+    assert!(!cat.has_edit(b)?);
+    assert_eq!(
+        developed(&cat, b, &folder.join("b.dng"))?.origin,
+        Origin::Defaults
+    );
+    Ok(())
+}
+
+#[test]
+fn read_metadata_from_files_replaces_develop_settings_under_the_photos_own_edit() -> Result<()> {
+    use crate::edits::Origin;
+    let (dir, folder) = chart_folder(&["a.dng"])?;
+    let (photo, sidecar) = (folder.join("a.dng"), folder.join("a.xmp"));
+    std::fs::write(&sidecar, develop_xmp("+0.50"))?;
+    let mut cat = Catalog::create(&dir.path().join("c.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let a = id_of(&cat, "a.dng")?;
+
+    // Another program saved the sidecar again.
+    std::fs::write(&sidecar, develop_xmp("+0.75"))?;
+    assert_eq!(developed(&cat, a, &photo)?.recipe.exposure, 0.5);
+    cat.read_metadata_from_files(&[a])?;
+    assert_eq!(developed(&cat, a, &photo)?.recipe.exposure, 0.75);
+
+    // A sidecar without develop settings leaves the photo's as they are, as
+    // every field a file lacks is left.
+    std::fs::write(&sidecar, xmp(r#"xmp:Rating="1""#, ""))?;
+    cat.read_metadata_from_files(&[a])?;
+    assert_eq!(developed(&cat, a, &photo)?.recipe.exposure, 0.75);
+
+    // A RAWmakase edit of the photo's own still comes first, untouched; the
+    // sidecar's settings are replaced under it, and said to be under it.
+    let mut own = developed(&cat, a, &photo)?.recipe;
+    own.exposure = -1.;
+    cat.save_edit(
+        a,
+        &photo,
+        &crate::storage::Identity::read(&photo)?,
+        &own,
+        &Default::default(),
+        super::super::HistoryUpdate::Keep,
+    )?;
+    let before = cat.adobe_develop(&[a])?;
+    assert!(before[0].own_edit);
+    std::fs::write(&sidecar, develop_xmp("+1.00"))?;
+    cat.read_metadata_from_files(&[a])?;
+    let resolved = developed(&cat, a, &photo)?;
+    assert_eq!(resolved.origin, Origin::Saved);
+    assert_eq!(resolved.recipe, own);
+    let after = cat.adobe_develop(&[a])?;
+    assert_eq!(
+        after[0].settings.as_deref(),
+        Some(develop_xmp("+1.00").as_str())
+    );
+
+    // Undo puts the settings back as they were.
+    cat.restore_adobe_develop(&before)?;
+    assert_eq!(cat.adobe_develop(&[a])?, before);
+    Ok(())
+}
+
+#[test]
+fn adding_fills_develop_settings_only_where_the_catalog_has_none() -> Result<()> {
+    let (dir, folder) = chart_folder(&["a.dng"])?;
+    let mut cat = Catalog::create(&dir.path().join("c.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let a = id_of(&cat, "a.dng")?;
+    let lightroom = "s = { Exposure2012 = 0.25 }";
+    cat.db_for_tests().execute(
+        "UPDATE photos SET lightroom_develop=? WHERE id=?",
+        rusqlite::params![lightroom, a.0],
+    )?;
+    let read = crate::xmp::descriptive::Read {
+        develop: Some(develop_xmp("+0.50")),
+        ..Default::default()
+    };
+    let path = folder.join("a.dng");
+    cat.apply_file_metadata(&[(a, path.clone(), read.clone())], &[], Merge::FillEmpty)?;
+    assert_eq!(
+        cat.adobe_develop(&[a])?[0].settings.as_deref(),
+        Some(lightroom)
+    );
+    assert_eq!(developed(&cat, a, &path)?.recipe.exposure, 0.25);
+    cat.apply_file_metadata(&[(a, path.clone(), read)], &[], Merge::Overwrite)?;
+    assert_eq!(developed(&cat, a, &path)?.recipe.exposure, 0.5);
+    Ok(())
+}
+
+#[test]
+fn a_sidecars_crop_and_treatment_count_for_smart_collections() -> Result<()> {
+    let (dir, folder) = chart_folder(&["a.dng"])?;
+    std::fs::write(
+        folder.join("a.xmp"),
+        xmp(
+            r#"xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+            crs:HasCrop="True" crs:ConvertToGrayscale="True" crs:Exposure2012="+0.50""#,
+            "",
+        ),
+    )?;
+    let mut cat = Catalog::create(&dir.path().join("c.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let facts = cat.edit_facts()?[&id_of(&cat, "a.dng")?];
+    assert!(facts.adjusted && facts.cropped && facts.grayscale);
+    Ok(())
+}

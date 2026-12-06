@@ -27,6 +27,11 @@ pub struct Read {
     /// Its headline and where it was taken, as IPTC names them; RAWmakase
     /// keeps none of them, but names files by them.
     pub place: Place,
+    /// The packet itself, when it is a photo's sidecar that holds Camera Raw
+    /// develop settings to apply ([`crate::xmp::sidecar_develop::packet`]).
+    /// [`read`] leaves it `None`: only the catalog's sidecar reader, which
+    /// knows the packet came from a file beside the photo, fills it.
+    pub develop: Option<String>,
 }
 
 /// A photo's IPTC headline and place names; each `None` when the packet
@@ -67,6 +72,7 @@ impl Read {
             capture: self.capture.or(fallback.capture),
             location: self.location.or(fallback.location),
             place: self.place.or(fallback.place),
+            develop: self.develop.or(fallback.develop),
         }
     }
 }
@@ -234,6 +240,7 @@ pub fn read(text: &str) -> Result<Read> {
             country: p.text(PHOTOSHOP, "Country"),
             sublocation: p.text(IPTC_CORE, "Location"),
         },
+        develop: None,
     })
 }
 

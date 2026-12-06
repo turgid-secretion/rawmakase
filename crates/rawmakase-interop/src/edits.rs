@@ -37,7 +37,8 @@ pub struct EditRecord {
     pub identity: Option<String>,
     /// Spots and masks, saved apart from the recipe.
     pub local: Option<String>,
-    /// Lightroom's develop settings, from an imported catalog.
+    /// Adobe's develop settings: from an imported Lightroom catalog, or the
+    /// packet of the photo's XMP sidecar.
     pub lightroom: Option<String>,
     /// Where the recipe's stored profile and calibration are read from: the
     /// catalog the record was read from, still readable on another thread or after
@@ -188,13 +189,21 @@ impl EditRecord {
 }
 
 /// A Lightroom edit as RAWmakase renders it, converted from Adobe Default as
-/// Lightroom stores it, and the settings it can't render yet.
+/// Lightroom stores it, and the settings it can't render yet. `text` is what
+/// the catalog keeps for the photo: the table a Lightroom catalog stored, or
+/// the XMP packet of the photo's sidecar
+/// ([`crate::xmp::sidecar_develop`]). This is the one place that tells them
+/// apart to convert them.
 pub fn lightroom_edit(
     text: &str,
     m: &Metadata,
     profiles: &[Arc<CameraProfile>],
 ) -> Result<(Recipe, Vec<String>)> {
-    crate::lr_develop::convert_develop(text, m, profiles, None)
+    if crate::xmp::sidecar_develop::is_packet(text) {
+        crate::xmp::sidecar_develop::convert(text, m, profiles)
+    } else {
+        crate::lr_develop::convert_develop(text, m, profiles, None)
+    }
 }
 
 /// The edit photo `record` at `path` is developed with: its saved edit, else its

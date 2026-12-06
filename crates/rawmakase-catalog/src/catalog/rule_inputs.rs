@@ -158,7 +158,8 @@ impl Catalog {
     /// for Has Adjustments, Cropped and Treatment rules: a saved edit counts
     /// as adjusted; the crop and Black & White come from RAWmakase's recipe,
     /// else from Lightroom's `HasCrop` and Treatment
-    /// ([`rawmakase_interop::lr_develop::grayscale`]). An edit that
+    /// ([`rawmakase_interop::lr_develop::grayscale`], or a sidecar's
+    /// [`rawmakase_interop::xmp::sidecar_develop::facts`]). An edit that
     /// can't be read counts as adjusted, neither cropped nor Black & White.
     pub fn edit_facts(&self) -> Result<HashMap<PhotoId, EditFacts>> {
         row! {
@@ -190,6 +191,13 @@ impl Catalog {
                         facts.cropped = recipe.crop != [0., 0., 1., 1.];
                         facts.grayscale =
                             recipe.treatment() == crate::model::recipe::Treatment::BlackWhite;
+                    }
+                } else if let Some(text) = e.lightroom.as_deref()
+                    && rawmakase_interop::xmp::sidecar_develop::is_packet(text)
+                {
+                    if let Some(sidecar) = rawmakase_interop::xmp::sidecar_develop::facts(text) {
+                        facts.cropped = sidecar.cropped;
+                        facts.grayscale = sidecar.grayscale;
                     }
                 } else if let Some(fields) = e
                     .lightroom

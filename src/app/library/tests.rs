@@ -4263,6 +4263,53 @@ fn a_keyword_being_typed_is_dropped_when_the_selection_moves() -> Result<()> {
     assert!(library.ui.fields.keyword_entry.is_empty());
     Ok(())
 }
+/// Issue #1563: Read Metadata from Files said it read a file whose develop
+/// settings it had skipped.
+#[test]
+fn read_metadata_from_files_reads_a_sidecars_develop_settings_and_undo_puts_them_back() -> Result<()>
+{
+    let (dir, mut library) = library_of(&["a.ARW"])?;
+    let id = library.session.photos()[0].id;
+    assert!(!library.session.photos()[0].has_lightroom_edits);
+    // As LRTimelapse writes one: no `photoshop:SidecarForExtension`.
+    let sidecar = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+          crs:ProcessVersion="15.4" crs:Exposure2012="+0.50"/>
+        </rdf:RDF></x:xmpmeta>"#;
+    std::fs::write(dir.path().join("photos/a.ARW.xmp"), sidecar)?;
+    library.read_metadata_from_files(&[id])?;
+    while library.reread.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_reread();
+    }
+    let stored = |library: &LibraryCore| -> Result<Option<String>> {
+        Ok(library
+            .session
+            .catalog()
+            .adobe_develop(&[id])?
+            .remove(0)
+            .settings)
+    };
+    assert_eq!(stored(&library)?.as_deref(), Some(sidecar));
+    assert!(library.session.catalog().has_edit(id)?);
+    assert!(library.session.photos()[0].has_lightroom_edits);
+    let done = library.take_descriptive_done();
+    assert_eq!(done.len(), 1);
+    assert!(
+        done[0].summary.contains("develop settings of 1 photo"),
+        "{}",
+        done[0].summary
+    );
+    // Undo, then Redo.
+    library.restore_descriptive(&done[0].before, &done[0].after, &done[0].ratings_before)?;
+    library.restore_adobe_develop(&done[0].develop_before)?;
+    assert_eq!(stored(&library)?, None);
+    assert!(!library.session.photos()[0].has_lightroom_edits);
+    library.restore_descriptive(&done[0].after, &done[0].before, &done[0].ratings_after)?;
+    library.restore_adobe_develop(&done[0].develop_after)?;
+    assert_eq!(stored(&library)?.as_deref(), Some(sidecar));
+    Ok(())
+}
 #[test]
 fn read_metadata_from_files_is_one_command_that_undo_reverses() -> Result<()> {
     use crate::metadata::{LangAlt, TextField, Value};

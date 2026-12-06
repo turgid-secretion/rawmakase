@@ -97,6 +97,8 @@ impl Command {
                 change.before.retain(|s| s.photo != id);
                 change.after.retain(|s| s.photo != id);
                 change.ratings_before.retain(|m| m.0 != id);
+                change.develop_before.retain(|d| d.photo != id);
+                change.develop_after.retain(|d| d.photo != id);
                 change.ratings_after.retain(|m| m.0 != id);
                 change.place_before.forget_photo(id);
                 change.place_after.forget_photo(id);

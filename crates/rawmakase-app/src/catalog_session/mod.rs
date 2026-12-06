@@ -467,7 +467,8 @@ impl CatalogSession {
         }
         Ok(())
     }
-    /// Reads rating, flag, label, capture time and keywords of `ids` again
+    /// Reads rating, flag, label, capture time, keywords and whether they
+    /// have Adobe develop settings of `ids` again
     /// from the catalog into `photos`, after the catalog changed them. The
     /// photos keep their order.
     pub fn refresh_photos(&mut self, ids: &[PhotoId]) -> Result<()> {
@@ -486,6 +487,7 @@ impl CatalogSession {
                 p.flag = f.flag;
                 p.label = f.label.clone();
                 p.captured = f.captured.clone();
+                p.has_lightroom_edits = f.has_lightroom_edits;
             }
         }
         self.refresh_keywords(ids)

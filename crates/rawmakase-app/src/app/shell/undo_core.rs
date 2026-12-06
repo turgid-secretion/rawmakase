@@ -210,11 +210,12 @@ impl AppCore {
                 })
             }
             Command::Descriptive(change) => {
-                let (values, other, ratings, place) = if redo {
+                let (values, other, ratings, develop, place) = if redo {
                     (
                         &change.after,
                         &change.before,
                         &change.ratings_after,
+                        &change.develop_after,
                         &change.place_after,
                     )
                 } else {
@@ -222,11 +223,13 @@ impl AppCore {
                         &change.before,
                         &change.after,
                         &change.ratings_before,
+                        &change.develop_before,
                         &change.place_before,
                     )
                 };
                 self.apply_library_core(verb, &change.summary, place, None, |library| {
-                    library.restore_descriptive(values, other, ratings)
+                    library.restore_descriptive(values, other, ratings)?;
+                    library.restore_adobe_develop(develop)
                 })
             }
             Command::Keywords(change) => {

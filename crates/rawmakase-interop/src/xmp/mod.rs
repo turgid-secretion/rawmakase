@@ -9,9 +9,10 @@ pub(crate) mod look;
 mod parse;
 pub mod preset_write;
 pub mod sidecar;
+pub mod sidecar_develop;
 pub mod write;
 use crate::color::curve::ToneCurve;
-pub use parse::parse;
+pub use parse::{parse, parse_photo_settings};
 /// RAWmakase's own settings (`xml::ns::RAWMAKASE`) are read and written under this
 /// prefix among the Camera Raw settings.
 pub(crate) const RAWMAKASE_PREFIX: &str = "rawmakase:";

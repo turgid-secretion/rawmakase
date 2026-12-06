@@ -30,6 +30,17 @@ fn child_text(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
     )
 }
 pub fn parse(path: &Path, text: &str) -> Result<Preset> {
+    parse_as(path, text, false)
+}
+/// The develop settings of a photo's own sidecar: read as [`parse`] reads a
+/// packet that says it is one (`photoshop:SidecarForExtension`), whether or not
+/// this one says so. A file found beside a photo under the photo's name is that
+/// photo's sidecar whatever it carries, and other programs that write Camera Raw
+/// settings there (LRTimelapse, say) leave the attribute out.
+pub fn parse_photo_settings(text: &str) -> Result<Preset> {
+    parse_as(Path::new(""), text, true)
+}
+fn parse_as(path: &Path, text: &str, photo_settings: bool) -> Result<Preset> {
     ensure!(text.len() < 8_000_000, "XMP file too large");
     // A specific malformed export in this collection repeats the Group close tag.
     // Repair only consecutive duplicate Group closes; never rewrite the source file.
@@ -56,9 +67,10 @@ pub fn parse(path: &Path, text: &str) -> Result<Preset> {
                 && n.parent().is_some_and(|p| p.has_tag_name((RDF, "RDF")))
         })
         .context("No top-level XMP description")?;
-    let sidecar = description
-        .attribute((PHOTOSHOP, "SidecarForExtension"))
-        .is_some();
+    let sidecar = photo_settings
+        || description
+            .attribute((PHOTOSHOP, "SidecarForExtension"))
+            .is_some();
     let mut settings: BTreeMap<_, _> = description
         .attributes()
         .filter(|a| a.namespace() == Some(CRS))

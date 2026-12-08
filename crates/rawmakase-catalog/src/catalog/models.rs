@@ -21,6 +21,9 @@ pub struct Photo {
     /// The keywords themselves, by id.
     pub keyword_ids: Vec<i64>,
     pub has_lightroom_edits: bool,
+    /// Whether it has develop settings read from its XMP sidecar, which it is
+    /// developed from before its Lightroom ones.
+    pub has_sidecar_edits: bool,
 }
 impl Photo {
     /// The capture time as Lightroom shows it, "29/06/2016 18:24:27.000";

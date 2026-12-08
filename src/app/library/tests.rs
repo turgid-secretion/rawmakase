@@ -579,6 +579,7 @@ fn photo_cells_preserve_texture_proportions_at_different_grid_widths() {
         keywords: Vec::new(),
         keyword_ids: Vec::new(),
         has_lightroom_edits: false,
+        has_sidecar_edits: false,
     };
     for size in [[360, 240], [160, 240], [240, 240], [360, 90]] {
         let texture = ctx.load_texture(
@@ -3233,6 +3234,7 @@ fn flag_steps_up_and_down_and_stops_at_the_ends() {
         keywords: Vec::new(),
         keyword_ids: Vec::new(),
         has_lightroom_edits: false,
+        has_sidecar_edits: false,
     };
     assert_eq!(Edit::FlagDelta(1).values(&photo(-1)).1, 0);
     assert_eq!(Edit::FlagDelta(1).values(&photo(0)).1, 1);
@@ -4270,7 +4272,7 @@ fn read_metadata_from_files_reads_a_sidecars_develop_settings_and_undo_puts_them
 {
     let (dir, mut library) = library_of(&["a.ARW"])?;
     let id = library.session.photos()[0].id;
-    assert!(!library.session.photos()[0].has_lightroom_edits);
+    assert!(!library.session.photos()[0].has_sidecar_edits);
     // As LRTimelapse writes one: no `photoshop:SidecarForExtension`.
     let sidecar = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
         <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
@@ -4286,13 +4288,13 @@ fn read_metadata_from_files_reads_a_sidecars_develop_settings_and_undo_puts_them
         Ok(library
             .session
             .catalog()
-            .adobe_develop(&[id])?
+            .sidecar_develop_of(&[id])?
             .remove(0)
             .settings)
     };
     assert_eq!(stored(&library)?.as_deref(), Some(sidecar));
     assert!(library.session.catalog().has_edit(id)?);
-    assert!(library.session.photos()[0].has_lightroom_edits);
+    assert!(library.session.photos()[0].has_sidecar_edits);
     let done = library.take_descriptive_done();
     assert_eq!(done.len(), 1);
     assert!(
@@ -4302,11 +4304,11 @@ fn read_metadata_from_files_reads_a_sidecars_develop_settings_and_undo_puts_them
     );
     // Undo, then Redo.
     library.restore_descriptive(&done[0].before, &done[0].after, &done[0].ratings_before)?;
-    library.restore_adobe_develop(&done[0].develop_before)?;
+    library.restore_sidecar_develop(&done[0].develop_before)?;
     assert_eq!(stored(&library)?, None);
-    assert!(!library.session.photos()[0].has_lightroom_edits);
+    assert!(!library.session.photos()[0].has_sidecar_edits);
     library.restore_descriptive(&done[0].after, &done[0].before, &done[0].ratings_after)?;
-    library.restore_adobe_develop(&done[0].develop_after)?;
+    library.restore_sidecar_develop(&done[0].develop_after)?;
     assert_eq!(stored(&library)?.as_deref(), Some(sidecar));
     Ok(())
 }

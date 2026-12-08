@@ -71,6 +71,9 @@ impl<
                         Some(super::Refusal::Unsupported { reason, .. }) => {
                             format!("{reason} images can't be edited in Develop")
                         }
+                        None if photo.as_ref().is_some_and(|p| p.has_sidecar_edits) => {
+                            "Has sidecar edits".into()
+                        }
                         None if photo.as_ref().is_some_and(|p| p.has_lightroom_edits) => {
                             "Has Lightroom edits".into()
                         }

@@ -102,7 +102,7 @@ pub use opener::{FileReaders, Opener};
 pub use rule_inputs::{KeywordNode, RuleTexts};
 pub use sequences::SavedSequence;
 pub use sidecar::{
-    AdobeDevelop, RawXmpReader, SidecarAcquire, SidecarGuard, SidecarNaming, SidecarReport,
+    RawXmpReader, SidecarAcquire, SidecarDevelop, SidecarGuard, SidecarNaming, SidecarReport,
     SidecarSettings, SidecarSnapshot, WriteOutcome as SidecarWriteOutcome,
     WriteTarget as SidecarWriteTarget, read_file as read_file_metadata, sidecars,
     write_file as write_sidecar_file, write_target as sidecar_write_target,
@@ -212,6 +212,7 @@ impl Catalog {
                 copy_name: String,
                 master: Option<PhotoId>,
                 has_lightroom_edits: bool,
+                has_sidecar_edits: bool,
             }
         }
         row! {
@@ -226,7 +227,9 @@ impl Catalog {
             mappings.into_iter().map(|f| (f.id, f.path)).collect();
         let rows: Vec<PhotoRow> = self.db.read(
             sql!(
-                "SELECT p.id,p.folder,p.filename,p.captured,p.rating,p.flag,p.label,p.format,p.copy_name,p.master_id,length(COALESCE(p.lightroom_develop,''))>0
+                "SELECT p.id,p.folder,p.filename,p.captured,p.rating,p.flag,p.label,p.format,p.copy_name,p.master_id,
+                     length(COALESCE(p.lightroom_develop,''))>0,
+                     EXISTS (SELECT 1 FROM sidecar_develop s WHERE s.photo=p.id)
                  FROM photos p
                  ORDER BY p.captured,p.filename,p.id"
             ),
@@ -271,6 +274,7 @@ impl Catalog {
                 ),
                 keyword_ids: keywords.remove(&r.id).unwrap_or_default(),
                 has_lightroom_edits: r.has_lightroom_edits,
+                has_sidecar_edits: r.has_sidecar_edits,
             })
             .collect())
     }

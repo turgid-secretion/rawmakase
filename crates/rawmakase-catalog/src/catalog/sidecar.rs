@@ -5,9 +5,10 @@
 //! catalog. Never at render time; the catalog stays the source of truth.
 //!
 //! A sidecar's Camera Raw develop settings (`crs:`) are read with them: the
-//! packet is kept as the photo's Adobe develop settings
-//! ([`crate::xmp::sidecar_develop`]), where an imported Lightroom catalog's
-//! go, so the photo is developed as one imported with that edit is. Develop
+//! packet is kept as read in the `sidecar_develop` table
+//! ([`crate::xmp::sidecar_develop`]) and stands where an imported Lightroom
+//! catalog's settings stand, so the photo is developed as one imported with
+//! that edit is. Develop
 //! settings in a file's embedded XMP are not read.
 use super::db::{LightroomWrite, Reads, Write, sql, sqlite_sql};
 use super::value::{TextOrBlob, row};
@@ -456,12 +457,12 @@ pub(in crate::catalog) fn read_file_listed(
     (read, report)
 }
 
-/// The Adobe develop settings the catalog keeps for one photo
-/// ([`Catalog::adobe_develop`]).
+/// The sidecar develop settings the catalog keeps for one photo
+/// ([`Catalog::sidecar_develop_of`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AdobeDevelop {
+pub struct SidecarDevelop {
     pub photo: PhotoId,
-    /// As stored: a Lightroom catalog's table or a sidecar's XMP packet.
+    /// The sidecar's XMP packet, as read.
     pub settings: Option<String>,
     /// Whether the photo has a RAWmakase edit, which is developed instead.
     pub own_edit: bool,
@@ -514,25 +515,41 @@ pub(super) fn apply(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) -
     if let Some(flag) = read.flag {
         w.execute(sql!("UPDATE photos SET flag=? WHERE id=?"), &[&flag, &id])?;
     }
-    // The sidecar's develop settings go where a Lightroom catalog's go, kept
-    // as read and converted when the photo is shown. A RAWmakase edit of the
-    // photo's own is not touched, and still comes first.
+    // The sidecar's develop settings are kept as read, in `sidecar_develop`,
+    // and converted when the photo is shown, as a Lightroom catalog's are.
+    // They come before those, which stay as they are for a release before
+    // this one, and after a RAWmakase edit of the photo's own, never touched.
+    // Adding fills them only for a photo with neither.
     if let Some(develop) = &read.develop {
         if overwrite {
-            w.execute(
-                sql!("UPDATE photos SET lightroom_develop=? WHERE id=?"),
-                &[develop, &id],
-            )?;
+            put_develop(w, id, Some(develop))?;
         } else {
             w.execute(
                 sql!(
-                    "UPDATE photos SET lightroom_develop=?
-                     WHERE id=? AND COALESCE(lightroom_develop, '') = ''"
+                    "INSERT INTO sidecar_develop(photo, packet)
+                     SELECT id, ? FROM photos
+                     WHERE id=? AND COALESCE(lightroom_develop, '') = ''
+                     ON CONFLICT(photo) DO NOTHING"
                 ),
                 &[develop, &id],
             )?;
         }
     }
+    Ok(())
+}
+
+/// Makes `packet` photo `id`'s sidecar develop settings, or none.
+fn put_develop(w: &mut Write<'_>, id: PhotoId, packet: Option<&String>) -> Result<()> {
+    match packet {
+        Some(packet) => w.execute(
+            sql!(
+                "INSERT INTO sidecar_develop(photo, packet) VALUES (?, ?)
+                 ON CONFLICT(photo) DO UPDATE SET packet=excluded.packet"
+            ),
+            &[&id, packet],
+        )?,
+        None => w.execute(sql!("DELETE FROM sidecar_develop WHERE photo=?"), &[&id])?,
+    };
     Ok(())
 }
 
@@ -557,12 +574,11 @@ impl Catalog {
         report.add(self.apply_file_metadata(&reads, &[], Merge::Overwrite)?);
         Ok(report)
     }
-    /// The Adobe develop settings the catalog keeps for each of `ids` (a
-    /// Lightroom catalog's, or a sidecar's packet), `None` without any, and
-    /// whether the photo has a RAWmakase edit of its own, which comes before
-    /// them. Read in one snapshot, for Read Metadata from Files to say what
+    /// The sidecar develop settings the catalog keeps for each of `ids`
+    /// (the packet, as read), `None` without any, and whether the photo has
+    /// a RAWmakase edit of its own, which comes before them. Read in one snapshot, for Read Metadata from Files to say what
     /// it changed and to put it back.
-    pub fn adobe_develop(&self, ids: &[PhotoId]) -> Result<Vec<AdobeDevelop>> {
+    pub fn sidecar_develop_of(&self, ids: &[PhotoId]) -> Result<Vec<SidecarDevelop>> {
         row! {
             struct Stored {
                 settings: Option<String>,
@@ -573,10 +589,14 @@ impl Catalog {
             ids.iter()
                 .map(|&photo| {
                     let stored: Stored = snapshot.read_one(
-                        sql!("SELECT lightroom_develop, recipe IS NOT NULL FROM photos WHERE id=?"),
+                        sql!(
+                            "SELECT (SELECT packet FROM sidecar_develop WHERE photo=photos.id),
+                                 recipe IS NOT NULL
+                             FROM photos WHERE id=?"
+                        ),
                         &[&photo],
                     )?;
-                    Ok(AdobeDevelop {
+                    Ok(SidecarDevelop {
                         photo,
                         settings: stored.settings,
                         own_edit: stored.own_edit,
@@ -585,23 +605,24 @@ impl Catalog {
                 .collect()
         })
     }
-    /// Puts the Adobe develop settings of `values`' photos back as they were
-    /// read by [`Catalog::adobe_develop`], in one transaction: Undo and Redo
+    /// Puts the sidecar develop settings of `values`' photos back as they were
+    /// read by [`Catalog::sidecar_develop_of`], in one transaction: Undo and Redo
     /// of Read Metadata from Files. A photo removed since is passed by.
-    pub fn restore_adobe_develop(&mut self, values: &[AdobeDevelop]) -> Result<()> {
+    pub fn restore_sidecar_develop(&mut self, values: &[SidecarDevelop]) -> Result<()> {
         self.db.write(|w| {
             for value in values {
-                w.execute(
-                    sql!("UPDATE photos SET lightroom_develop=? WHERE id=?"),
-                    &[&value.settings, &value.photo],
-                )?;
+                let known: Option<PhotoId> =
+                    w.read_optional(sql!("SELECT id FROM photos WHERE id=?"), &[&value.photo])?;
+                if known.is_some() {
+                    put_develop(w, value.photo, value.settings.as_ref())?;
+                }
             }
             Ok(())
         })
     }
     /// Writes what was read from files, in one transaction, as `merge`
-    /// says. A sidecar's develop settings become the photo's Adobe develop
-    /// settings, under any RAWmakase edit it has. A photo whose values can't be written (an impossible date) is
+    /// says. A sidecar's develop settings become the photo's, under any
+    /// RAWmakase edit it has and before its Lightroom ones. A photo whose values can't be written (an impossible date) is
     /// left as it was, the camera's location included, and reported with
     /// its file. `locations`, from the
     /// cameras' EXIF GPS, go only to photos the catalog then has no location

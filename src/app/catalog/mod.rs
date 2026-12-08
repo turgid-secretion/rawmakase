@@ -970,12 +970,18 @@ impl Editor {
         }
         self.open_raw(p.path, Some(id));
     }
-    /// Starts the open photo from its Lightroom settings `text`, converted as every
+    /// Starts the open photo from its Lightroom or sidecar settings `text`, converted as every
     /// photo's Lightroom edit is (`crate::edits`): the starting point, not an
     /// unsaved change.
     pub(in crate::app) fn apply_lightroom_edits(&mut self, text: &str) {
         let Some(m) = &self.core.document.metadata else {
             return;
+        };
+        // The settings are a Lightroom catalog's or the photo's sidecar's.
+        let (edit, settings) = if crate::xmp::sidecar_develop::is_packet(text) {
+            ("Sidecar edit", "Sidecar settings")
+        } else {
+            ("Lightroom edit", "Lightroom settings")
         };
         let result = crate::edits::Start::Lightroom(text.to_owned())
             .resolve(m, &self.core.document.profiles);
@@ -988,10 +994,10 @@ impl Editor {
                 self.core.document.edit.settle_start(r);
                 // Short for the status bar; the full list shows on hover.
                 self.core.document.lightroom_notice = if warnings.is_empty() {
-                    "Lightroom edit applied".into()
+                    format!("{edit} applied")
                 } else {
                     format!(
-                        "Lightroom edit applied · {} settings not rendered yet\n\n{}",
+                        "{edit} applied · {} settings not rendered yet\n\n{}",
                         warnings.len(),
                         warnings.join("\n")
                     )
@@ -1006,8 +1012,7 @@ impl Editor {
                         m,
                         &self.core.document.profiles,
                     ));
-                self.core.document.lightroom_notice =
-                    format!("Lightroom settings not applied: {e:#}")
+                self.core.document.lightroom_notice = format!("{settings} not applied: {e:#}")
             }
         }
     }

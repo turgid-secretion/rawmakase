@@ -229,7 +229,7 @@ impl AppCore {
                 };
                 self.apply_library_core(verb, &change.summary, place, None, |library| {
                     library.restore_descriptive(values, other, ratings)?;
-                    library.restore_adobe_develop(develop)
+                    library.restore_sidecar_develop(develop)
                 })
             }
             Command::Keywords(change) => {

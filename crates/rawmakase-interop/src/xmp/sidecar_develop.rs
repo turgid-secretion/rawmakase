@@ -2,16 +2,17 @@
 //! them: what Lightroom Classic, Camera Raw, Bridge and programs that write
 //! their format (LRTimelapse, say) leave beside a RAW.
 //!
-//! The catalog keeps the packet as it was read, in the place it keeps the
-//! develop settings of a photo imported from a Lightroom catalog, and it is
-//! converted when the photo is shown or exported, as those are
-//! ([`crate::edits::lightroom_edit`]). So a later release that renders more
+//! The catalog keeps the packet as it was read (its `sidecar_develop`
+//! table) and hands it out where it hands out the develop settings of a
+//! photo imported from a Lightroom catalog. It is converted when the photo
+//! is shown or exported, as those are ([`crate::edits::lightroom_edit`]). So a later release that renders more
 //! of Camera Raw's settings renders more of a sidecar read by this one.
 use super::apply::METADATA;
 use crate::model::recipe::Recipe;
 use anyhow::Result;
 
-/// Whether stored Adobe develop settings are a sidecar's XMP packet, not the
+/// Whether a photo's Adobe develop settings, as the catalog hands them out
+/// ([`crate::edits::EditRecord::lightroom`]), are a sidecar's XMP packet, not the
 /// table a Lightroom catalog stores (`s = { … }`,
 /// [`crate::lr_develop::develop_fields`]). The two can't be mistaken for each
 /// other: XML starts with `<`, after a byte order mark at most.

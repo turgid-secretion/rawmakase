@@ -3,8 +3,8 @@
 use super::place::Place;
 use crate::app::develop::auto_kind::AutoKind;
 use crate::catalog::{
-    AdobeDevelop, CatalogLocation, CollectionId, KeywordChange, Member, MetadataSnapshot, Photo,
-    PhotoId, RemovedCollections, SavedHistory, SmartRules, StackState,
+    CatalogLocation, CollectionId, KeywordChange, Member, MetadataSnapshot, Photo, PhotoId,
+    RemovedCollections, SavedHistory, SidecarDevelop, SmartRules, StackState,
 };
 use crate::edit_session::history::Step;
 use crate::model::recipe::Recipe;
@@ -186,10 +186,10 @@ pub struct DescriptiveCommand {
     /// Metadata from Files); empty otherwise.
     pub ratings_before: Vec<Metadata>,
     pub ratings_after: Vec<Metadata>,
-    /// The Adobe develop settings of the photos whose sidecars' replaced
+    /// The sidecar develop settings of the photos whose sidecars' replaced
     /// them (Read Metadata from Files); empty otherwise.
-    pub develop_before: Vec<AdobeDevelop>,
-    pub develop_after: Vec<AdobeDevelop>,
+    pub develop_before: Vec<SidecarDevelop>,
+    pub develop_after: Vec<SidecarDevelop>,
     /// What changed, as the status line said it.
     pub summary: String,
 }
@@ -217,8 +217,8 @@ impl DescriptiveCommand {
             summary,
         }
     }
-    /// The change, replacing photos' Adobe develop settings too.
-    pub fn with_develop(self, before: Vec<AdobeDevelop>, after: Vec<AdobeDevelop>) -> Self {
+    /// The change, replacing photos' sidecar develop settings too.
+    pub fn with_develop(self, before: Vec<SidecarDevelop>, after: Vec<SidecarDevelop>) -> Self {
         Self {
             develop_before: before,
             develop_after: after,

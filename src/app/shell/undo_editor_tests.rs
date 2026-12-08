@@ -648,3 +648,41 @@ fn the_undo_of_a_masks_slider_after_clear_history_keeps_it_selected() -> anyhow:
     assert_eq!(e.selected_mask(), Some(1), "B stays selected through Redo");
     Ok(())
 }
+
+/// Undo and Redo of a Read Metadata from Files that read a sidecar's develop
+/// settings take them away and put them back, through the undo log.
+#[test]
+fn undo_takes_back_the_develop_settings_read_metadata_from_files_read() -> anyhow::Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let sidecar = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+          crs:ProcessVersion="15.4" crs:Exposure2012="+0.50"/>
+        </rdf:RDF></x:xmpmeta>"#;
+    std::fs::write(d.path().join("photos/a.ARW.xmp"), sidecar)?;
+    let library = e.core.library.as_mut().unwrap();
+    library.read_metadata_from_files(&ids)?;
+    while library.reread.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_reread_for_tests();
+    }
+    e.sync_undo();
+    let stored = |e: &Editor| -> anyhow::Result<Option<String>> {
+        let catalog = e.core.library.as_ref().unwrap().session.catalog();
+        Ok(catalog.sidecar_develop_of(&ids)?.remove(0).settings)
+    };
+    assert_eq!(stored(&e)?.as_deref(), Some(sidecar));
+    e.undo();
+    assert_eq!(stored(&e)?, None);
+    assert!(
+        !e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .has_edit(ids[0])?
+    );
+    e.redo();
+    assert_eq!(stored(&e)?.as_deref(), Some(sidecar));
+    Ok(())
+}

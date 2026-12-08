@@ -50,6 +50,15 @@ impl Catalog {
             // Its own, never its master's.
             super::photo_uuids::give(w, copy)?;
             super::edit_rows::copy_edit(w, id, copy)?;
+            // The sidecar's develop settings it is developed from, as its
+            // Lightroom ones are copied with its row.
+            w.execute(
+                sql!(
+                    "INSERT INTO sidecar_develop(photo, packet)
+                     SELECT ?, packet FROM sidecar_develop WHERE photo=?"
+                ),
+                &[&copy, &id],
+            )?;
             w.execute(
                 sql!(
                     "INSERT INTO photo_keywords(photo,keyword)
@@ -210,6 +219,7 @@ pub(super) fn delete_photo(w: &mut Write<'_>, id: PhotoId) -> Result<()> {
         sql!("DELETE FROM photo_imports WHERE photo=?"),
         sql!("DELETE FROM stack_photos WHERE photo=?"),
         sql!("DELETE FROM photo_notes WHERE photo=?"),
+        sql!("DELETE FROM sidecar_develop WHERE photo=?"),
         sql!("DELETE FROM sidecar_pending WHERE photo=?"),
     ]
     .into_iter()

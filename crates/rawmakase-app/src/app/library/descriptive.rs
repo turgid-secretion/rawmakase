@@ -172,10 +172,13 @@ impl LibraryCore {
         self.ui_signals.fields_reload = true;
         Ok(())
     }
-    /// Puts photos' Adobe develop settings back, for undo and redo of a
+    /// Puts photos' sidecar develop settings back, for undo and redo of a
     /// Read Metadata from Files that replaced them, without recording a
     /// change of its own; their previews render again.
-    pub fn restore_adobe_develop(&mut self, values: &[crate::catalog::AdobeDevelop]) -> Result<()> {
+    pub fn restore_sidecar_develop(
+        &mut self,
+        values: &[crate::catalog::SidecarDevelop],
+    ) -> Result<()> {
         // A photo removed since (a virtual copy made master, say) is left out.
         let values: Vec<_> = values
             .iter()
@@ -185,7 +188,7 @@ impl LibraryCore {
         if values.is_empty() {
             return Ok(());
         }
-        self.session.restore_adobe_develop(&values)?;
+        self.session.restore_sidecar_develop(&values)?;
         self.edits_changed(values.iter().map(|v| v.photo));
         Ok(())
     }
@@ -193,8 +196,7 @@ impl LibraryCore {
     /// the files are read in the background, then what they have replaces
     /// the catalog's values, edits included (a location the camera's EXIF
     /// gives only where the catalog has none), as one command. A sidecar's
-    /// Camera Raw develop settings replace the photo's Adobe develop
-    /// settings; a RAWmakase edit of the photo's own stays and comes first.
+    /// Camera Raw develop settings replace the ones read from it before; a RAWmakase edit of the photo's own stays and comes first.
     pub fn read_metadata_from_files(&mut self, ids: &[PhotoId]) -> Result<()> {
         let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let photos: Vec<(PhotoId, std::path::PathBuf)> = self
@@ -327,7 +329,7 @@ impl LibraryCore {
         let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let before = self.session.catalog().metadata_snapshot(&ids)?;
         let ratings_before = self.ratings_by_id(&wanted);
-        let develop_before = self.session.catalog().adobe_develop(&ids)?;
+        let develop_before = self.session.catalog().sidecar_develop_of(&ids)?;
         // A location the catalog has, or that was removed, stays.
         let locations: Vec<_> = reread
             .locations
@@ -345,7 +347,7 @@ impl LibraryCore {
         // catalog's: the command keeps their packets, not every photo's.
         let (develop_before, develop_after): (Vec<_>, Vec<_>) = develop_before
             .into_iter()
-            .zip(self.session.catalog().adobe_develop(&ids)?)
+            .zip(self.session.catalog().sidecar_develop_of(&ids)?)
             .filter(|(was, now)| was.settings != now.settings)
             .unzip();
         if !develop_after.is_empty() {

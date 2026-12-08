@@ -121,6 +121,17 @@ pub(super) fn fingerprint(db: &impl Reads, id: PhotoId) -> Result<Option<String>
         db.read_optional(sql!("SELECT data FROM local_edits WHERE photo=?"), &[&id])?;
     c.text(local.as_deref());
 
+    // Only for a photo that has one, so every other photo's fingerprint is
+    // the one releases before the table computed.
+    let sidecar: Option<String> = db.read_optional(
+        sql!("SELECT packet FROM sidecar_develop WHERE photo=?"),
+        &[&id],
+    )?;
+    if let Some(sidecar) = &sidecar {
+        c.tag("sidecar_develop");
+        c.text(Some(sidecar));
+    }
+
     c.tag("develop_history");
     let history: Option<Vec<u8>> = db.read_optional(
         sql!("SELECT data FROM develop_history WHERE photo=?"),

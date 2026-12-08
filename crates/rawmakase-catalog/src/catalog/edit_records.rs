@@ -57,7 +57,12 @@ pub(super) fn edit_record(
         }
     }
     let columns: Columns = db.read_one(
-        sql!("SELECT recipe,export_options,identity,lightroom_develop FROM photos WHERE id=?"),
+        sql!(
+            "SELECT recipe,export_options,identity,
+                 COALESCE((SELECT packet FROM sidecar_develop WHERE photo=photos.id),
+                          lightroom_develop)
+             FROM photos WHERE id=?"
+        ),
         &[&id],
     )?;
     Ok(EditRecord {

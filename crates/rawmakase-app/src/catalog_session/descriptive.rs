@@ -195,12 +195,15 @@ impl CatalogSession {
         self.refresh_photos(ids)?;
         Ok(written)
     }
-    /// Puts photos' Adobe develop settings back as `values` has them, for
+    /// Puts photos' sidecar develop settings back as `values` has them, for
     /// Undo and Redo of a Read Metadata from Files that replaced them, and
     /// lists the photos again.
-    pub fn restore_adobe_develop(&mut self, values: &[crate::catalog::AdobeDevelop]) -> Result<()> {
+    pub fn restore_sidecar_develop(
+        &mut self,
+        values: &[crate::catalog::SidecarDevelop],
+    ) -> Result<()> {
         self.changed();
-        self.catalog.restore_adobe_develop(values)?;
+        self.catalog.restore_sidecar_develop(values)?;
         let ids: Vec<PhotoId> = values.iter().map(|v| v.photo).collect();
         self.refresh_photos(&ids)
     }

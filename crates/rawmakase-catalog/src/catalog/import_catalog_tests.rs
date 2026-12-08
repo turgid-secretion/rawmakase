@@ -58,6 +58,7 @@ const TABLES: &[(&str, Carried)] = &[
     ("photo_capture", Carried::Copied),
     ("photo_location", Carried::Copied),
     ("photo_notes", Carried::Copied),
+    ("sidecar_develop", Carried::Copied),
     ("keyword_export", Carried::Copied),
     ("keyword_applied", Carried::Left),
     ("computers", Carried::Left),

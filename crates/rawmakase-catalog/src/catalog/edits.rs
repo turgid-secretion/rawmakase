@@ -208,7 +208,9 @@ impl Catalog {
         }
         let texts: Texts = self.db.read_one(
             sql!(
-                "SELECT recipe, lightroom_develop,
+                "SELECT recipe,
+                 COALESCE((SELECT packet FROM sidecar_develop WHERE photo=photos.id),
+                          lightroom_develop),
                  (SELECT data FROM local_edits WHERE photo=photos.id) FROM photos WHERE id=?"
             ),
             &[&id],
@@ -222,7 +224,9 @@ impl Catalog {
     pub fn has_edit(&self, id: PhotoId) -> Result<bool> {
         self.db.read_one(
             sql!(
-                "SELECT recipe IS NOT NULL OR COALESCE(lightroom_develop, '') <> '' FROM photos WHERE id=?"
+                "SELECT recipe IS NOT NULL OR COALESCE(lightroom_develop, '') <> ''
+                     OR EXISTS (SELECT 1 FROM sidecar_develop WHERE photo=photos.id)
+                 FROM photos WHERE id=?"
             ),
             &[&id],
         )
@@ -239,7 +243,12 @@ impl Catalog {
             }
         }
         let texts: Texts = self.db.read_one(
-            sql!("SELECT recipe, lightroom_develop FROM photos WHERE id=?"),
+            sql!(
+                "SELECT recipe,
+                     COALESCE((SELECT packet FROM sidecar_develop WHERE photo=photos.id),
+                              lightroom_develop)
+                 FROM photos WHERE id=?"
+            ),
             &[&id],
         )?;
         Ok(match (texts.recipe, texts.lightroom) {

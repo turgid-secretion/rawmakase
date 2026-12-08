@@ -171,8 +171,12 @@ impl Catalog {
         }
         let edits: Vec<Edit> = self.db.read(
             sql!(
-                "SELECT id, recipe, lightroom_develop FROM photos
-                 WHERE recipe IS NOT NULL OR length(COALESCE(lightroom_develop, '')) > 0"
+                "SELECT id, recipe,
+                     COALESCE((SELECT packet FROM sidecar_develop WHERE photo=photos.id),
+                              lightroom_develop)
+                 FROM photos
+                 WHERE recipe IS NOT NULL OR length(COALESCE(lightroom_develop, '')) > 0
+                    OR EXISTS (SELECT 1 FROM sidecar_develop WHERE photo=photos.id)"
             ),
             &[],
         )?;

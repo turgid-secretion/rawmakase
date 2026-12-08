@@ -675,7 +675,7 @@ fn adding_a_folder_reads_a_sidecars_develop_settings_as_the_photos_lightroom_edi
     assert_eq!(resolved.recipe.exposure, 0.5);
     // The packet is kept as read, and its other metadata is still read.
     assert_eq!(
-        cat.adobe_develop(&[a])?[0].settings.as_deref(),
+        cat.sidecar_develop_of(&[a])?[0].settings.as_deref(),
         Some(develop_xmp("+0.50").as_str())
     );
     assert_eq!(cat.photos()?.iter().find(|p| p.id == a).unwrap().rating, 4);
@@ -723,22 +723,22 @@ fn read_metadata_from_files_replaces_develop_settings_under_the_photos_own_edit(
         &Default::default(),
         super::super::HistoryUpdate::Keep,
     )?;
-    let before = cat.adobe_develop(&[a])?;
+    let before = cat.sidecar_develop_of(&[a])?;
     assert!(before[0].own_edit);
     std::fs::write(&sidecar, develop_xmp("+1.00"))?;
     cat.read_metadata_from_files(&[a])?;
     let resolved = developed(&cat, a, &photo)?;
     assert_eq!(resolved.origin, Origin::Saved);
     assert_eq!(resolved.recipe, own);
-    let after = cat.adobe_develop(&[a])?;
+    let after = cat.sidecar_develop_of(&[a])?;
     assert_eq!(
         after[0].settings.as_deref(),
         Some(develop_xmp("+1.00").as_str())
     );
 
     // Undo puts the settings back as they were.
-    cat.restore_adobe_develop(&before)?;
-    assert_eq!(cat.adobe_develop(&[a])?, before);
+    cat.restore_sidecar_develop(&before)?;
+    assert_eq!(cat.sidecar_develop_of(&[a])?, before);
     Ok(())
 }
 
@@ -759,13 +759,35 @@ fn adding_fills_develop_settings_only_where_the_catalog_has_none() -> Result<()>
     };
     let path = folder.join("a.dng");
     cat.apply_file_metadata(&[(a, path.clone(), read.clone())], &[], Merge::FillEmpty)?;
-    assert_eq!(
-        cat.adobe_develop(&[a])?[0].settings.as_deref(),
-        Some(lightroom)
-    );
+    assert_eq!(cat.sidecar_develop_of(&[a])?[0].settings, None);
     assert_eq!(developed(&cat, a, &path)?.recipe.exposure, 0.25);
     cat.apply_file_metadata(&[(a, path.clone(), read)], &[], Merge::Overwrite)?;
     assert_eq!(developed(&cat, a, &path)?.recipe.exposure, 0.5);
+    // The Lightroom settings stay as they were, under the sidecar's: a
+    // release before sidecar settings still develops the photo from them.
+    assert_eq!(cat.lightroom_develop(a)?.as_deref(), Some(lightroom));
+    Ok(())
+}
+
+#[test]
+fn a_virtual_copy_starts_from_its_masters_sidecar_settings_and_removal_takes_them() -> Result<()> {
+    let (dir, folder) = chart_folder(&["a.dng"])?;
+    std::fs::write(folder.join("a.xmp"), develop_xmp("+0.50"))?;
+    let mut cat = Catalog::create(&dir.path().join("c.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let a = id_of(&cat, "a.dng")?;
+    let copy = cat.create_virtual_copy(a)?;
+    assert_eq!(
+        developed(&cat, copy, &folder.join("a.dng"))?
+            .recipe
+            .exposure,
+        0.5
+    );
+    cat.remove_virtual_copy(copy)?;
+    let rows: i64 =
+        cat.db_for_tests()
+            .query_row("SELECT count(*) FROM sidecar_develop", [], |r| r.get(0))?;
+    assert_eq!(rows, 1);
     Ok(())
 }
 

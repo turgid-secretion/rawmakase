@@ -15,7 +15,7 @@ use std::collections::HashMap;
 /// photo's rows and every row keyed by its photo, written out whole so the
 /// portable-SQL check reads them.
 /// `family_tables_cover_the_schema` checks it against `schema.sql`.
-pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 20] = [
+pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 21] = [
     (
         "photo_keywords",
         sql!("SELECT * FROM photo_keywords WHERE photo=?"),
@@ -116,6 +116,11 @@ pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 20] = [
         sql!("SELECT * FROM photo_notes WHERE photo=?"),
         sql!("SELECT photo, * FROM photo_notes"),
     ),
+    (
+        "sidecar_develop",
+        sql!("SELECT * FROM sidecar_develop WHERE photo=?"),
+        sql!("SELECT photo, * FROM sidecar_develop"),
+    ),
 ];
 
 /// SHA-256 of a family's photos and their rows.
@@ -198,7 +203,7 @@ impl PhotoRows {
         for ((name, ..), mut rows) in PHOTO_TABLES.iter().zip(self.tables) {
             // Not even its name when it has no rows, as [`user_state`] gives
             // it: the digest stays the one releases before it journalled.
-            if (*name == FILLED_IN_ON_OPEN || *name == ADDED_SINCE) && rows.is_empty() {
+            if (*name == FILLED_IN_ON_OPEN || ADDED_SINCE.contains(name)) && rows.is_empty() {
                 continue;
             }
             rows.sort();
@@ -243,9 +248,9 @@ pub(in crate::catalog) const BACKGROUND_TABLES: [&str; 5] = [
 /// `photos` row.
 pub(in crate::catalog) const FILLED_IN_ON_OPEN: &str = "photo_uuids";
 
-/// A table added since releases journalled digests: a photo without rows in
-/// it leaves out its name too, so its digest is the one they computed.
-const ADDED_SINCE: &str = "photo_notes";
+/// The tables added since releases journalled digests: a photo without rows
+/// in one leaves out its name too, so its digest is the one they computed.
+const ADDED_SINCE: [&str; 2] = ["photo_notes", "sidecar_develop"];
 
 /// Transient per-photo tables that hold outbound work queues rather than photo
 /// state and are excluded completely from both [`family`] and [`user_state`]

@@ -466,6 +466,18 @@ CREATE TABLE IF NOT EXISTS photo_uuids (
     uuid TEXT NOT NULL UNIQUE
 );
 
+-- A photo's Camera Raw develop settings as its XMP sidecar held them when a
+-- folder was added or Read Metadata from Files read it: the packet, kept as
+-- read and converted when the photo is shown. The photo is developed from
+-- it when it has no `recipe`, before its `lightroom_develop`. A virtual copy
+-- gets its master's when it is made. In a table of its own so that releases
+-- before it, which can't read a packet where they expect Lightroom's
+-- settings, still develop the photo from what they know.
+CREATE TABLE IF NOT EXISTS sidecar_develop (
+    photo INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    packet TEXT NOT NULL
+);
+
 -- Master photos whose metadata changed while automatic XMP sidecar writing
 -- is enabled, waiting to be written to disk. `seq` comes from the monotonic
 -- `sidecar_seq` counter in `catalog_counters` and is never reused, so a

@@ -1666,3 +1666,125 @@ fn compare_reports_building_on_the_frame_it_queues_a_one_to_one_preview() {
         "compare.building must be true right after compare_one_to_one queues a build"
     );
 }
+
+/// Times Read Metadata from Files on a folder of photos with develop sidecars:
+/// to the read's end, and to every photo's Standard preview built again. A
+/// measurement, not for merging. `RM_BENCH_FOLDER` holds the photos (their
+/// sidecars are rewritten), `RM_BENCH_WORK` the catalog and previews,
+/// `RM_BENCH_RUNS` how many of each read (3).
+#[test]
+#[ignore = "benchmark: run explicitly"]
+fn bench_read_metadata_then_previews() {
+    let folder = PathBuf::from(std::env::var("RM_BENCH_FOLDER").unwrap());
+    let work = PathBuf::from(std::env::var("RM_BENCH_WORK").unwrap());
+    let runs: usize = std::env::var("RM_BENCH_RUNS").map_or(3, |r| r.parse().unwrap());
+    // Previews are kept in the data folder by each edit's identity: a folder
+    // of its own keeps one process's previews from another's.
+    assert!(
+        std::env::var_os("RAWMAKASE_DATA_DIR").is_some(),
+        "set RAWMAKASE_DATA_DIR to an empty folder"
+    );
+    let dir = tempfile::tempdir_in(&work).unwrap();
+    let catalog = dir.path().join("Bench.rawmakase");
+    let t = Instant::now();
+    crate::catalog::Catalog::create(&catalog)
+        .unwrap()
+        .add_folder(&folder)
+        .unwrap();
+    println!("add folder: {:.2} s", t.elapsed().as_secs_f64());
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        // Decoded RAWs are kept beside the work, not in the user's cache.
+        crate::app::preferences::session::Session {
+            decoded_cache_folder: Some(work.join("decoded")),
+            ..Default::default()
+        },
+        None,
+    );
+    e.set_library(crate::app::library::Library::load(&catalog, ctx.clone()).unwrap());
+    e.core.module = rawmakase_app::session::Module::Library;
+    let ids: Vec<PhotoId> = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .photos()
+        .iter()
+        .map(|p| p.id)
+        .collect();
+    // Waits until the worker has ended every build it was given (`queued`),
+    // and reports what it did.
+    let settle_all = |e: &mut Editor, queued: usize| -> String {
+        loop {
+            e.poll_preview_builds();
+            if let Some(p) = e.core.preview_builds.progress()
+                && !p.running()
+                && p.total >= queued
+            {
+                assert!(p.failed.is_empty(), "{:?}", p.failed);
+                return format!("{} of {} done", p.done, p.total);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let t = Instant::now();
+    let q = e.build_previews(&ids, PreviewKind::Standard).unwrap();
+    let done = settle_all(&mut e, q.queued);
+    println!(
+        "{} photos, first Standard previews: {:.2} s ({} queued, {done})",
+        ids.len(),
+        t.elapsed().as_secs_f64(),
+        q.queued
+    );
+    let sidecars: Vec<PathBuf> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xmp")))
+        .collect();
+    // Every sidecar's Exposure set to `value`.
+    let set_exposure = |value: &str| {
+        for path in &sidecars {
+            let text = std::fs::read_to_string(path).unwrap();
+            let key = "crs:Exposure2012=\"";
+            let Some(at) = text.find(key) else { continue };
+            let start = at + key.len();
+            let end = start + text[start..].find('"').unwrap();
+            let changed = format!("{}{}{}", &text[..start], value, &text[end..]);
+            std::fs::write(path, changed).unwrap();
+        }
+    };
+    let read = |e: &mut Editor, what: &str| {
+        let t = Instant::now();
+        let (libraries, defaults) = (e.core.libraries.clone(), e.core.raw_defaults().clone());
+        e.core
+            .library
+            .as_mut()
+            .unwrap()
+            .read_metadata_from_files(&ids, libraries, defaults)
+            .unwrap();
+        while e.core.library.as_ref().unwrap().rereading() {
+            ctx.run_ui(egui::RawInput::default(), |ui| e.draw(ui))
+                .textures_delta
+                .clear();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let read = t.elapsed().as_secs_f64();
+        let q = e.build_previews(&ids, PreviewKind::Standard).unwrap();
+        let done = settle_all(e, q.queued);
+        println!(
+            "{what}: read {read:.2} s, read and previews {:.2} s ({} queued, {done})",
+            t.elapsed().as_secs_f64(),
+            q.queued
+        );
+    };
+    for run in 0..runs {
+        // A value no earlier run used, so no preview is already kept.
+        set_exposure(&format!("+0.{}", 11 + run));
+        read(&mut e, &format!("run {} changed", run + 1));
+        read(&mut e, &format!("run {} unchanged", run + 1));
+    }
+    let _ = e.exit_within(Duration::from_secs(30));
+}

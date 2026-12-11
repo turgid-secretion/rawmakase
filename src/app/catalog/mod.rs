@@ -990,7 +990,10 @@ impl Editor {
                 if self.core.document.edit.history().steps().0.is_empty() {
                     self.core.document.edit.settle_start(r);
                 } else {
-                    self.replace_edit(r, Some(crate::app::history::Step::new("From Metadata", "")));
+                    self.core
+                        .document
+                        .edit
+                        .settle_as_step(r, crate::app::history::Step::new("From Metadata", ""));
                 }
                 // Short for the status bar; the full list shows on hover.
                 self.core.document.lightroom_notice = if warnings.is_empty() {

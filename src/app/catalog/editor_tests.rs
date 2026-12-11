@@ -1120,8 +1120,9 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
 }
 
 /// Read Metadata from Files keeps the photo's History, as Lightroom does: the
-/// file's settings are a step of their own, "From Metadata", after the steps
-/// already there, and Undo of the read puts the History back as it was.
+/// file's settings are a step of their own, "From Metadata", after every step
+/// already there, undone ones included. That step is the file's, not an edit:
+/// one Undo still reverses the whole read, its metadata included.
 #[test]
 fn read_metadata_from_files_adds_a_from_metadata_step_to_history() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1168,18 +1169,26 @@ fn read_metadata_from_files_adds_a_from_metadata_step_to_history() -> anyhow::Re
 
     editor.open_raw(photo.path.clone(), Some(photo.id));
     wait_open(&mut editor, &ctx);
-    editor.change_edit(
-        Some(crate::app::history::Step::new("Exposure", "-0.50")),
-        |r| r.exposure = -0.5,
-    );
-    assert_eq!(names(&editor), ["Exposure"]);
+    let step = |name: &str| Some(crate::app::history::Step::new(name, ""));
+    editor.change_edit(step("Exposure"), |r| r.exposure = -0.5);
+    editor.change_edit(step("Contrast"), |r| r.contrast = 0.2);
+    // The Contrast step undone, as when the row below it is clicked.
+    assert!(editor.core.document.edit.undo());
+    assert_eq!(names(&editor), ["Exposure", "Contrast"]);
+    let rating = |editor: &Editor| {
+        let catalog = editor.core.library.as_ref().unwrap().session.catalog();
+        catalog.photos().unwrap()[0].rating
+    };
+    assert_eq!(rating(&editor), 0);
 
     std::fs::write(
         photos.join("DSC_0001.xmp"),
         r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
                 <rdf:Description
+                    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
                     xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    xmp:Rating="3"
                     crs:Exposure2012="+0.75"
                     crs:HasSettings="True"/>
             </rdf:RDF>
@@ -1206,17 +1215,23 @@ fn read_metadata_from_files_adds_a_from_metadata_step_to_history() -> anyhow::Re
     }
     wait_open(&mut editor, &ctx);
     assert_eq!(editor.core.document.edit.recipe().exposure, 0.75);
-    assert_eq!(names(&editor), ["Exposure", "From Metadata"]);
+    assert_eq!(rating(&editor), 3);
+    assert_eq!(names(&editor), ["Exposure", "Contrast", "From Metadata"]);
+    assert_eq!(editor.core.document.edit.history().steps().1, 3);
     // Undo in History goes back to the edit the file replaced.
     assert!(editor.core.document.edit.undo());
-    assert_eq!(editor.core.document.edit.recipe().exposure, -0.5);
+    assert_eq!(editor.core.document.edit.recipe().contrast, 0.2);
     assert!(editor.core.document.edit.redo());
 
-    // Undo of the read goes back to the edit it replaced, in History too.
+    // One Undo reverses the read, its rating and edit included; Redo puts it back.
     editor.sync_undo();
     assert!(editor.command_history(false));
     wait_open(&mut editor, &ctx);
+    assert_eq!(rating(&editor), 0);
     assert_eq!(editor.core.document.edit.recipe().exposure, -0.5);
-    assert_eq!(editor.core.document.edit.history().steps().1, 1);
+    assert!(editor.command_history(true));
+    wait_open(&mut editor, &ctx);
+    assert_eq!(rating(&editor), 3);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.75);
     Ok(())
 }

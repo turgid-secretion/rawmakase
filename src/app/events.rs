@@ -847,8 +847,8 @@ impl Editor {
                     }
                     self.core.document.export = ExportOptions::default();
                     // Read Metadata from Files keeps the History of the edit the
-                    // file's settings replaced: it opens at that edit, and the
-                    // file's settings become a step of their own once applied.
+                    // file's settings replaced: it opens at its last step, and the
+                    // file's settings become a step after it once applied.
                     use crate::catalog::StoredHistory;
                     match self
                         .core
@@ -861,13 +861,17 @@ impl Editor {
                             recipe: r,
                             stored: Stored::Nothing,
                         },
-                        Some(StoredHistory::Saved(saved)) => Opening {
-                            recipe: match saved.applied {
-                                0 => saved.origin.clone(),
-                                n => saved.steps[n.min(saved.steps.len()) - 1].recipe.clone(),
-                            },
-                            stored: Stored::Edit(StoredHistory::Saved(saved)),
-                        },
+                        Some(StoredHistory::Saved(mut saved)) => {
+                            saved.applied = saved.steps.len();
+                            Opening {
+                                recipe: saved
+                                    .steps
+                                    .last()
+                                    .map_or(&saved.origin, |s| &s.recipe)
+                                    .clone(),
+                                stored: Stored::Edit(StoredHistory::Saved(saved)),
+                            }
+                        }
                         Some(other) => Opening {
                             recipe: r,
                             stored: Stored::Edit(other),

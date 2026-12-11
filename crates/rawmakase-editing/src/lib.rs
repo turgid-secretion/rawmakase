@@ -342,6 +342,22 @@ impl EditSession {
         self.set_whole(Source::Elsewhere, |s| s.recipe = recipe);
         self.save.settled();
     }
+    /// Sets the settings a photo opens with to `recipe`, read from its file, as
+    /// History step `step` after every step its History holds: steps undone are
+    /// redone first, so none is lost. Not a change of the user's: as is, with no
+    /// panel turned on, and nothing for the undo log or Auto Sync. To be saved.
+    pub fn settle_as_step(&mut self, recipe: Recipe, step: Step) {
+        self.history.cancel_gesture();
+        self.clear_gesture_meta();
+        while self.history.redo(&mut self.recipe) {}
+        if recipe == self.recipe {
+            return;
+        }
+        self.set_whole(Source::Elsewhere, |s| {
+            s.history.set(&recipe, &mut s.recipe, step)
+        });
+        self.save.mark_changed();
+    }
     /// Forgets that the edit has changes not yet saved, as it is closed or
     /// opened again without them: the settings and History stay as they are.
     /// A protected edit stays so.
@@ -748,6 +764,39 @@ mod tests {
             exposure: 1.,
             ..Recipe::default()
         }
+    }
+
+    /// Settings read from a file are a step after the whole History, as they
+    /// are: nothing for the undo log, no step undone lost, no panel turned on.
+    #[test]
+    fn settings_read_from_a_file_are_a_step_after_the_whole_history() {
+        use model::panels::{Panel, PanelState};
+        fn clock() -> u64 {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        }
+        let mut off = Recipe::default();
+        off.panels.set(Panel::Detail, PanelState::Off);
+        let mut s = EditSession::with_undo_log(clock);
+        s.open(Opening {
+            recipe: off,
+            stored: Stored::Nothing,
+        });
+        s.change(None, |r| r.exposure = 1.);
+        s.change(None, |r| r.contrast = 10.);
+        let tip = s.recipe().clone();
+        assert!(s.undo());
+        s.take_recorded();
+        let mut file = tip;
+        file.sharpening = 0.5;
+        s.settle_as_step(file.clone(), Step::new("From Metadata", ""));
+        assert_eq!(*s.recipe(), file);
+        let (steps, applied) = s.history().steps();
+        assert_eq!((steps.len(), applied), (3, 3));
+        assert_eq!(steps[2].name, "From Metadata");
+        assert!(s.take_recorded().is_empty());
+        assert!(s.save_state().needs_save());
     }
 
     #[test]

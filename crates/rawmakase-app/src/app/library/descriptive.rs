@@ -17,6 +17,28 @@ type FilesRead = (
     crate::catalog::SidecarReport,
 );
 
+pub static PROF: [std::sync::atomic::AtomicU64; 12] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 12];
+pub const PROF_NAMES: [&str; 12] = [
+    "w:identity",
+    "w:header",
+    "w:profiles",
+    "w:camera look",
+    "w:resolve before",
+    "w:resolve after",
+    "w:file read",
+    "u:start records",
+    "u:snapshots",
+    "u:steps",
+    "u:save",
+    "u:after",
+];
+fn prof(i: usize, t: std::time::Instant) {
+    PROF[i].fetch_add(
+        t.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
 /// What Read Metadata from Files works out a file's develop settings with, as
 /// Develop opens a photo: the installed camera profiles and lens data, and the
 /// raw defaults.
@@ -64,7 +86,10 @@ fn convert(
     started: &(crate::edits::EditRecord, u64),
     converting: &Converting,
 ) -> Result<Converted> {
+    let t = std::time::Instant::now();
     let identity = crate::storage::Identity::read(path)?;
+    prof(0, t);
+    let t = std::time::Instant::now();
     let lenses = &converting.libraries.lenses;
     let cancel = rawmakase_cancel::Cancel::NEVER;
     let metadata = match crate::photo::source_metadata(path, lenses) {
@@ -73,7 +98,11 @@ fn convert(
             .metadata()
             .clone(),
     };
+    prof(1, t);
+    let t = std::time::Instant::now();
     let (profiles, _) = converting.libraries.profiles.installed(&metadata);
+    prof(2, t);
+    let t = std::time::Instant::now();
     let profiles = crate::camera_look::with_default(
         path,
         lenses,
@@ -82,12 +111,17 @@ fn convert(
         profiles,
         cancel,
     );
+    prof(3, t);
+    let t = std::time::Instant::now();
     let (record, stamp) = started;
     let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
         .resolve(&metadata, &profiles)?;
+    prof(4, t);
+    let t = std::time::Instant::now();
     let after = crate::edits::Start::Lightroom(packet.to_owned())
         .resolve(&metadata, &profiles)?
         .recipe;
+    prof(5, t);
     Ok(Converted {
         identity,
         before,
@@ -316,6 +350,7 @@ impl LibraryCore {
         let deletions = self.session.catalog().face_data_deletions()?;
         // Each photo's edit now, for its History's step before the file's: one
         // that can't be read has its file's settings worked out when it opens.
+        let t = std::time::Instant::now();
         let catalog = self.session.catalog();
         let started: Started = photos
             .iter()
@@ -325,6 +360,7 @@ impl LibraryCore {
                 Some((path.clone(), (record, stamp)))
             })
             .collect();
+        prof(7, t);
         let workers = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .clamp(1, 8);
@@ -349,7 +385,9 @@ impl LibraryCore {
                         report.unreadable.push((path.to_path_buf(), (*why).into()));
                         return ((None, report), None, None);
                     }
+                    let t = std::time::Instant::now();
                     let read = crate::catalog_session::reread_file_metadata(path);
+                    prof(6, t);
                     // The file is opened again only when the camera's counts.
                     let location =
                         crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
@@ -500,6 +538,7 @@ impl LibraryCore {
             .copied()
             .filter(|id| self.photo(*id).is_some())
             .collect();
+        let t = std::time::Instant::now();
         let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let before = self.session.catalog().metadata_snapshot(&ids)?;
         let ratings_before = self.ratings_by_id(&wanted);
@@ -514,6 +553,8 @@ impl LibraryCore {
         let people = self.people_before();
         // Each photo whose file has develop settings gets them as a step of its
         // History, "From Metadata", as Lightroom lists every read, changed or not.
+        prof(8, t);
+        let t = std::time::Instant::now();
         let mut converted = reread.converted;
         let catalog = self.session.catalog();
         let steps: Vec<_> = read
@@ -555,6 +596,8 @@ impl LibraryCore {
                 ))
             })
             .collect();
+        prof(9, t);
+        let t = std::time::Instant::now();
         let edits: Vec<_> = steps
             .iter()
             .map(
@@ -575,6 +618,8 @@ impl LibraryCore {
             reread.deletions,
             &edits,
         )?;
+        prof(10, t);
+        let t = std::time::Instant::now();
         report.unreadable.extend(written.unreadable);
         // The files' face regions may have changed the names suggested for faces.
         self.people_names_changed(people);
@@ -594,6 +639,7 @@ impl LibraryCore {
         }
         self.resort_by_capture_time();
         self.filter();
+        prof(11, t);
         let after = self.session.catalog().metadata_snapshot(&ids)?;
         let ratings_after = self.ratings_by_id(&wanted);
         let n = ids.len();

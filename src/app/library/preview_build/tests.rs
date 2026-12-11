@@ -1772,6 +1772,23 @@ fn bench_read_metadata_then_previews() {
             std::thread::sleep(Duration::from_millis(1));
         }
         let read = t.elapsed().as_secs_f64();
+        {
+            use rawmakase_app::app::library::descriptive::{PROF, PROF_NAMES};
+            let parts: Vec<String> = PROF
+                .iter()
+                .zip(PROF_NAMES)
+                .map(|(p, n)| {
+                    format!(
+                        "{n} {:.3}",
+                        p.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e9
+                    )
+                })
+                .collect();
+            println!(
+                "  parts (s, worker parts summed over threads): {}",
+                parts.join(", ")
+            );
+        }
         let q = e.build_previews(&ids, PreviewKind::Standard).unwrap();
         let done = settle_all(e, q.queued);
         println!(

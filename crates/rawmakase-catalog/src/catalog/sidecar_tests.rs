@@ -756,7 +756,7 @@ fn add_folder_and_read_metadata_from_files_import_sidecar_develop_settings() -> 
 /// each row back as it was, the sidecar's settings included.
 #[test]
 fn read_metadata_from_files_replaces_and_restores_every_edit_row() -> Result<()> {
-    use crate::catalog::{HistoryUpdate, SavedHistory, SavedStep, StoredHistory};
+    use crate::catalog::{HistoryUpdate, SavedHistory, SavedStep};
     let dir = tempfile::tempdir()?;
     let folder = dir.path().join("sequence");
     std::fs::create_dir(&folder)?;
@@ -812,9 +812,15 @@ fn read_metadata_from_files_replaces_and_restores_every_edit_row() -> Result<()>
     // The sidecar is as it was when the folder was added.
     cat.read_metadata_from_files(&[id])?;
     let after = cat.edit_row_snapshots(&[id])?;
-    assert_eq!(after, read);
+    // History stays, for Develop to add the file's settings to as a step.
+    let mut kept = read.clone();
+    kept[0].develop_history = before[0].develop_history.clone();
+    assert_eq!(after, kept);
     assert!(cat.load_edit(id, &nef)?.is_none());
-    assert!(matches!(cat.load_history(id), StoredHistory::None));
+    assert_eq!(
+        cat.load_history(id).readable().unwrap(),
+        Some(history.clone())
+    );
     let resolved = crate::edits::resolve(&cat.edit_record(id)?, &nef, &m, &[], &defaults)?;
     assert_eq!(resolved.origin, crate::edits::Origin::Lightroom);
     assert_eq!(resolved.recipe.exposure, 0.75);
@@ -826,7 +832,7 @@ fn read_metadata_from_files_replaces_and_restores_every_edit_row() -> Result<()>
     assert_eq!(cat.load_edit(id, &nef)?.unwrap().recipe.exposure, -0.5);
     assert_eq!(cat.load_history(id).readable().unwrap(), Some(history));
     cat.restore_metadata_with_edits(&meta, &meta, &after)?;
-    assert_eq!(cat.edit_row_snapshots(&[id])?, read);
+    assert_eq!(cat.edit_row_snapshots(&[id])?, after);
 
     // The sidecar changes: another packet is read, and Undo and Redo put
     // each packet back, not only the rows beside it.

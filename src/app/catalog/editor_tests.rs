@@ -1118,3 +1118,105 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
     assert_eq!(editor.core.document.edit.recipe().exposure, -0.5);
     Ok(())
 }
+
+/// Read Metadata from Files keeps the photo's History, as Lightroom does: the
+/// file's settings are a step of their own, "From Metadata", after the steps
+/// already there, and Undo of the read puts the History back as it was.
+#[test]
+fn read_metadata_from_files_adds_a_from_metadata_step_to_history() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/charts/synthetic-d65.dng");
+    std::fs::copy(&chart, photos.join("DSC_0001.dng"))?;
+    let catalog_path = dir.path().join("Photos.rawmakase");
+    let mut c = crate::catalog::Catalog::create(&catalog_path)?;
+    c.add_folder(&photos)?;
+    let photo = c.photos()?.into_iter().next().unwrap();
+    drop(c);
+
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog_path, ctx.clone())?;
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.core.set_raw_defaults(std::sync::Arc::new(
+        crate::raw_defaults::DevelopDefaults::with_presets(Default::default(), |_| None),
+    ));
+    editor.set_library(library);
+    let wait_open = |editor: &mut Editor, ctx: &egui::Context| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while editor.core.document.full().is_none()
+            || editor.core.document.pending_lightroom.is_some()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "photo did not finish opening"
+            );
+            editor.events(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let names = |editor: &Editor| -> Vec<String> {
+        let (steps, _) = editor.core.document.edit.history().steps();
+        steps.iter().map(|s| s.name.clone()).collect()
+    };
+
+    editor.open_raw(photo.path.clone(), Some(photo.id));
+    wait_open(&mut editor, &ctx);
+    editor.change_edit(
+        Some(crate::app::history::Step::new("Exposure", "-0.50")),
+        |r| r.exposure = -0.5,
+    );
+    assert_eq!(names(&editor), ["Exposure"]);
+
+    std::fs::write(
+        photos.join("DSC_0001.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description
+                    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:Exposure2012="+0.75"
+                    crs:HasSettings="True"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    editor
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .read_metadata_from_files(&[photo.id])?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while editor.core.library.as_ref().unwrap().rereading() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "reread did not finish"
+        );
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            editor.draw(ui);
+        })
+        .textures_delta
+        .clear();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    wait_open(&mut editor, &ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.75);
+    assert_eq!(names(&editor), ["Exposure", "From Metadata"]);
+    // Undo in History goes back to the edit the file replaced.
+    assert!(editor.core.document.edit.undo());
+    assert_eq!(editor.core.document.edit.recipe().exposure, -0.5);
+    assert!(editor.core.document.edit.redo());
+
+    // Undo of the read goes back to the edit it replaced, in History too.
+    editor.sync_undo();
+    assert!(editor.command_history(false));
+    wait_open(&mut editor, &ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, -0.5);
+    assert_eq!(editor.core.document.edit.history().steps().1, 1);
+    Ok(())
+}

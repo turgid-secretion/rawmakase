@@ -985,7 +985,16 @@ impl Editor {
                 warnings,
                 ..
             }) => {
-                self.core.document.edit.settle_start(r);
+                // After Read Metadata from Files, a step after the History of
+                // the edit it replaced, as Lightroom's "From Metadata".
+                if self.core.document.edit.history().steps().0.is_empty() {
+                    self.core.document.edit.settle_start(r);
+                } else {
+                    self.core
+                        .document
+                        .edit
+                        .settle_as_step(r, crate::app::history::Step::new("From Metadata", ""));
+                }
                 // Short for the status bar; the full list shows on hover.
                 self.core.document.lightroom_notice = if warnings.is_empty() {
                     "Lightroom edit applied".into()
@@ -1272,7 +1281,7 @@ impl Editor {
             "Replaces title, caption, keywords and other metadata in the \
              catalog with the values in the files, including your edits. \
              Develop settings in a file replace the photo's edit, with its \
-             masks and History. Fields the files don't have are kept. \
+             masks, as a step in its History. Fields the files don't have are kept. \
              Virtual copies are not read.",
             false,
             &[("Cancel", false), ("Read", true)],

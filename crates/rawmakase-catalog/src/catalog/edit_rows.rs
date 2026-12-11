@@ -363,9 +363,9 @@ pub(super) fn snapshot_edit_rows(db: &impl Reads, id: PhotoId) -> Result<EditRow
 /// With `overwrite == false` (Add Photo Folder), fills `lightroom_develop`
 /// only when empty and leaves any saved RAWmakase recipe untouched.
 /// With `overwrite == true` (Read Metadata from Files), replaces
-/// `lightroom_develop` and clears any saved RAWmakase recipe, local edits and
-/// History so the file's develop settings take effect. Returns whether any
-/// stored edit row changed.
+/// `lightroom_develop` and clears any saved RAWmakase recipe and local edits
+/// so the file's develop settings take effect. History stays: Develop adds the
+/// file's settings to it as a step. Returns whether any stored edit row changed.
 pub(super) fn write_sidecar_develop(
     w: &mut Write<'_>,
     id: PhotoId,
@@ -416,7 +416,6 @@ pub(super) fn write_sidecar_develop(
         "Unknown photo"
     );
     w.execute(sql!("DELETE FROM local_edits WHERE photo=?"), &[&id])?;
-    w.execute(sql!("DELETE FROM develop_history WHERE photo=?"), &[&id])?;
     Ok(true)
 }
 

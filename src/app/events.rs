@@ -846,9 +846,36 @@ impl Editor {
                             crate::app::develop::state::EditOrigin::Lightroom;
                     }
                     self.core.document.export = ExportOptions::default();
-                    Opening {
-                        recipe: r,
-                        stored: Stored::Nothing,
+                    // Read Metadata from Files keeps the History of the edit the
+                    // file's settings replaced: it opens at its last step, and the
+                    // file's settings become a step after it once applied.
+                    use crate::catalog::StoredHistory;
+                    match self
+                        .core
+                        .document
+                        .pending_lightroom
+                        .as_ref()
+                        .map(|_| l.session.catalog().load_history(photo))
+                    {
+                        None | Some(StoredHistory::None) => Opening {
+                            recipe: r,
+                            stored: Stored::Nothing,
+                        },
+                        Some(StoredHistory::Saved(mut saved)) => {
+                            saved.applied = saved.steps.len();
+                            Opening {
+                                recipe: saved
+                                    .steps
+                                    .last()
+                                    .map_or(&saved.origin, |s| &s.recipe)
+                                    .clone(),
+                                stored: Stored::Edit(StoredHistory::Saved(saved)),
+                            }
+                        }
+                        Some(other) => Opening {
+                            recipe: r,
+                            stored: Stored::Edit(other),
+                        },
                     }
                 }
                 Err(e) => {

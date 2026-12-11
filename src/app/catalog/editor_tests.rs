@@ -1004,7 +1004,7 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
         .library
         .as_mut()
         .unwrap()
-        .read_metadata_from_files(&[photo.id])?;
+        .read_metadata_from_files(&[photo.id], Default::default(), Default::default())?;
 
     // Drive frames until Read Metadata from Files completes and reopens Develop.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1061,7 +1061,7 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
         .library
         .as_mut()
         .unwrap()
-        .read_metadata_from_files(&[photo.id])?;
+        .read_metadata_from_files(&[photo.id], Default::default(), Default::default())?;
     // A modal file dialog (`ChoosingFile`) defers committing the ready reread
     // until the dialog closes so `reopen_synced` -> `load_raw` succeeds.
     assert!(editor.core.activity.begin_dialog());

@@ -680,26 +680,87 @@ impl Catalog {
         merge: Merge,
         deletions: Option<i64>,
     ) -> Result<SidecarReport> {
-        self.db.write(|w| {
+        self.apply_file_metadata_with_edits(reads, locations, merge, deletions, &[])
+    }
+    /// [`Self::apply_file_metadata`], saving `edits` in the same transaction:
+    /// each photo's develop settings as converted, with its History. A
+    /// photo's edit is saved after what its files hold, and one that can't be
+    /// saved leaves that photo as it was, reported as one whose values can't
+    /// be written.
+    pub fn apply_file_metadata_with_edits(
+        &mut self,
+        reads: &[(PhotoId, PathBuf, FileMetadata)],
+        locations: &[(PhotoId, crate::metadata::Location)],
+        merge: Merge,
+        deletions: Option<i64>,
+        edits: &[super::EditToSave<'_>],
+    ) -> Result<SidecarReport> {
+        let mut report = SidecarReport::default();
+        // Files are checked and Histories encoded before the write lock, as a
+        // save does; a photo whose edit fails that is left as it was.
+        let mut prepared = std::collections::HashMap::new();
+        for edit in edits {
+            match self.prepare_edit(&super::EditChange::Save(edit)) {
+                Ok(change) => {
+                    prepared.insert(edit.id, change);
+                }
+                Err(e) => {
+                    if let Some((_, path, _)) = reads.iter().find(|(id, ..)| *id == edit.id) {
+                        report.unreadable.push((path.clone(), format!("{e:#}")));
+                    }
+                }
+            }
+        }
+        let refused: std::collections::HashSet<PhotoId> = edits
+            .iter()
+            .map(|e| e.id)
+            .filter(|id| !prepared.contains_key(id))
+            .collect();
+        let edited_at = rawmakase_model::time::now_text();
+        let (written, committed) = self.db.write(|w| {
             let mut report = SidecarReport::default();
-            let mut left = std::collections::HashSet::new();
+            let mut left = refused.clone();
+            let mut committed = Vec::new();
+            let mut assets = std::collections::HashSet::new();
             let regions = match deletions {
                 Some(deletions) => super::people::face_data_deletions(w)? == deletions,
                 None => true,
             };
+            let mut prepared = prepared;
             for (id, path, read) in reads {
+                if refused.contains(id) {
+                    continue;
+                }
+                let edit = prepared.remove(id);
+                // What a photo rolled back had stored is stored again by the next.
+                let stored = assets.clone();
                 // One photo that can't be written leaves the others saved.
-                if let Err(e) = w.savepoint(|w| apply(w, *id, read, merge, regions)) {
-                    report.unreadable.push((path.clone(), format!("{e:#}")));
-                    left.insert(*id);
+                let applied = w.savepoint(|w| {
+                    let checked = edit.map(|e| e.check_stored(w)).transpose()?;
+                    apply(w, *id, read, merge, regions)?;
+                    if let Some(checked) = &checked {
+                        super::edit_rows::write_edit_sharing(w, checked, &edited_at, &mut assets)?;
+                    }
+                    Ok(checked)
+                });
+                match applied {
+                    Ok(checked) => committed.extend(checked),
+                    Err(e) => {
+                        assets = stored;
+                        report.unreadable.push((path.clone(), format!("{e:#}")));
+                        left.insert(*id);
+                    }
                 }
             }
             // A photo left as it was gets no location either.
             for (id, location) in locations.iter().filter(|(id, _)| !left.contains(id)) {
                 super::descriptive::fill_location(w, *id, location)?;
             }
-            Ok(report)
-        })
+            Ok((report, committed))
+        })?;
+        committed.iter().for_each(|change| change.committed());
+        report.add(written);
+        Ok(report)
     }
 }
 

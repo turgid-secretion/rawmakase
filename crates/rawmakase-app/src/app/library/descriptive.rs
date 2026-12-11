@@ -17,14 +17,97 @@ type FilesRead = (
     crate::catalog::SidecarReport,
 );
 
+/// What Read Metadata from Files works out a file's develop settings with, as
+/// Develop opens a photo: the installed camera profiles and lens data, and the
+/// raw defaults.
+#[derive(Clone)]
+struct Converting {
+    libraries: crate::libraries::Libraries,
+    defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
+}
+
+/// A photo's edit as it was when the read started, and the edit its file's
+/// develop settings give it, both as Develop would open them.
+struct Converted {
+    /// The file the settings were worked out for.
+    identity: crate::storage::Identity,
+    before: crate::edits::Resolved,
+    after: crate::model::recipe::Recipe,
+    /// The photo's edit stamp ([`crate::catalog::Catalog::edit_stamp`]) when
+    /// `before` was read: edited since (an unsaved Develop edit saved before the
+    /// read is written, say), it is worked out again with what follows.
+    stamp: u64,
+    metadata: crate::camera_data::Metadata,
+    profiles: Vec<std::sync::Arc<crate::camera_profiles::CameraProfile>>,
+    defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
+}
+
+/// What the read worker gives for one photo: what its files hold, the location
+/// its camera's EXIF gives when its XMP has none, and its develop settings
+/// worked out, when it has any.
+type PhotoRead = (
+    FilesRead,
+    Option<crate::metadata::Location>,
+    Option<Result<Converted, String>>,
+);
+
+/// What a photo's edit was when the read started, to work out its settings from.
+type Started = std::collections::HashMap<std::path::PathBuf, (crate::edits::EditRecord, u64)>;
+
+/// Works out the develop settings `packet` give the photo at `path`, and its
+/// edit before, from `started`, as Develop opens a photo not open
+/// ([`super::sync::starting_recipe`]): a RAW's header is all that is read,
+/// unless it lacks what the settings need.
+fn convert(
+    path: &std::path::Path,
+    packet: &str,
+    started: &(crate::edits::EditRecord, u64),
+    converting: &Converting,
+) -> Result<Converted> {
+    let identity = crate::storage::Identity::read(path)?;
+    let lenses = &converting.libraries.lenses;
+    let cancel = rawmakase_cancel::Cancel::NEVER;
+    let metadata = match crate::photo::source_metadata(path, lenses) {
+        Ok(metadata) => metadata,
+        Err(_) => crate::photo::open_source(path, lenses, cancel)?
+            .metadata()
+            .clone(),
+    };
+    let (profiles, _) = converting.libraries.profiles.installed(&metadata);
+    let profiles = crate::camera_look::with_default(
+        path,
+        lenses,
+        &converting.libraries.fits,
+        &metadata,
+        profiles,
+        cancel,
+    );
+    let (record, stamp) = started;
+    let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
+        .resolve(&metadata, &profiles)?;
+    let after = crate::edits::Start::Lightroom(packet.to_owned())
+        .resolve(&metadata, &profiles)?
+        .recipe;
+    Ok(Converted {
+        identity,
+        before,
+        after,
+        stamp: *stamp,
+        metadata,
+        profiles,
+        defaults: converting.defaults.clone(),
+    })
+}
+
 /// Read Metadata from Files while its files are being read.
 pub struct Reread {
     /// What each photo's files hold, with the location its camera's EXIF
     /// gives when its XMP has none.
-    reader:
-        crate::catalog_session::background::Reader<(FilesRead, Option<crate::metadata::Location>)>,
+    reader: crate::catalog_session::background::Reader<PhotoRead>,
     paths: std::collections::HashMap<PhotoId, std::path::PathBuf>,
     read: Vec<(PhotoId, std::path::PathBuf, crate::catalog::FileMetadata)>,
+    /// Each photo's develop settings, worked out, or why they couldn't be.
+    converted: std::collections::HashMap<PhotoId, Result<Converted, String>>,
     /// The locations cameras' EXIF gave, for the photos without one.
     locations: Vec<(PhotoId, crate::metadata::Location)>,
     report: crate::catalog::SidecarReport,
@@ -202,7 +285,16 @@ impl LibraryCore {
     /// the files are read in the background, then what they have replaces
     /// the catalog's values, edits included (a location the camera's EXIF
     /// gives only where the catalog has none), as one command.
-    pub fn read_metadata_from_files(&mut self, ids: &[PhotoId]) -> Result<()> {
+    pub fn read_metadata_from_files(
+        &mut self,
+        ids: &[PhotoId],
+        libraries: crate::libraries::Libraries,
+        defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
+    ) -> Result<()> {
+        let converting = Converting {
+            libraries,
+            defaults,
+        };
         let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let photos: Vec<(PhotoId, std::path::PathBuf)> = self
             .session
@@ -222,6 +314,20 @@ impl LibraryCore {
             return Ok(());
         }
         let deletions = self.session.catalog().face_data_deletions()?;
+        // Each photo's edit now, for its History's step before the file's: one
+        // that can't be read has its file's settings worked out when it opens.
+        let catalog = self.session.catalog();
+        let started: Started = photos
+            .iter()
+            .filter_map(|(id, path)| {
+                let record = catalog.edit_record(*id).ok()?;
+                let stamp = catalog.edit_stamp(*id).ok()?;
+                Some((path.clone(), (record, stamp)))
+            })
+            .collect();
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 8);
         // Pause SidecarWriter immediately (non-blocking) and wait for at most
         // one in-flight sidecar write off the UI thread before reading files.
         self.sidecar_writer.set_paused(true);
@@ -230,9 +336,10 @@ impl LibraryCore {
             std::sync::Arc::new(std::sync::OnceLock::<Result<(), &'static str>>::new());
         self.reread = Some(Reread {
             paths: photos.iter().cloned().collect(),
-            reader: crate::catalog_session::background::Reader::start(
+            reader: crate::catalog_session::background::Reader::start_parallel(
                 photos,
                 self.wake(),
+                workers,
                 move |path| {
                     let waited = wait_result.get_or_init(|| {
                         pause_gate.wait_idle(super::sidecar_writer::PAUSE_WAIT_TIMEOUT)
@@ -240,7 +347,7 @@ impl LibraryCore {
                     if let Err(why) = waited {
                         let mut report = crate::catalog::SidecarReport::default();
                         report.unreadable.push((path.to_path_buf(), (*why).into()));
-                        return ((None, report), None);
+                        return ((None, report), None, None);
                     }
                     let read = crate::catalog_session::reread_file_metadata(path);
                     // The file is opened again only when the camera's counts.
@@ -248,10 +355,19 @@ impl LibraryCore {
                         crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
                             crate::catalog_session::exif_location(path)
                         });
-                    (read, location)
+                    let converted = read
+                        .0
+                        .as_ref()
+                        .and_then(|r| r.develop.as_deref())
+                        .zip(started.get(path))
+                        .map(|(packet, start)| {
+                            convert(path, packet, start, &converting).map_err(|e| format!("{e:#}"))
+                        });
+                    (read, location, converted)
                 },
             ),
             read: Vec::new(),
+            converted: Default::default(),
             locations: Vec::new(),
             report: Default::default(),
             place: self.place(),
@@ -295,9 +411,12 @@ impl LibraryCore {
         };
         if !reread.done {
             let (batch, done) = reread.reader.poll();
-            for (id, ((read, report), location)) in batch {
+            for (id, ((read, report), location, converted)) in batch {
                 if let Some(location) = location {
                     reread.locations.push((id, location));
+                }
+                if let Some(converted) = converted {
+                    reread.converted.insert(id, converted);
                 }
                 reread.report.unreadable.extend(report.unreadable);
                 reread.report.ignored.extend(report.ignored);
@@ -393,9 +512,69 @@ impl LibraryCore {
             .collect();
         let mut report = reread.report;
         let people = self.people_before();
-        let written =
-            self.session
-                .apply_file_metadata(&ids, &read, &locations, reread.deletions)?;
+        // Each photo whose file has develop settings gets them as a step of its
+        // History, "From Metadata", as Lightroom lists every read, changed or not.
+        let mut converted = reread.converted;
+        let catalog = self.session.catalog();
+        let steps: Vec<_> = read
+            .iter()
+            .filter(|(_, _, r)| r.develop.is_some())
+            .filter_map(|(id, path, _)| {
+                let c = converted.remove(id)?.ok()?;
+                let before = if catalog.edit_stamp(*id).ok()? == c.stamp {
+                    c.before
+                } else {
+                    let record = catalog.edit_record(*id).ok()?;
+                    crate::edits::Start::capture(&record, path, c.defaults.clone())
+                        .and_then(|start| start.resolve(&c.metadata, &c.profiles))
+                        .ok()?
+                };
+                // A History this release can't read is not replaced.
+                let saved = catalog.load_history(*id).readable().ok()?;
+                let export = before.export;
+                let before = before.recipe;
+                let saved = saved.unwrap_or_else(|| crate::catalog::SavedHistory {
+                    origin: before.clone(),
+                    steps: Vec::new(),
+                    applied: 0,
+                });
+                let mut history = crate::edit_session::history::History::restored(saved, &before);
+                let mut current = before;
+                history.set_always(
+                    &c.after,
+                    &mut current,
+                    crate::edit_session::history::Step::new("From Metadata", ""),
+                );
+                Some((
+                    *id,
+                    path.clone(),
+                    c.identity,
+                    c.after,
+                    export,
+                    history.saved(&current),
+                ))
+            })
+            .collect();
+        let edits: Vec<_> = steps
+            .iter()
+            .map(
+                |(id, path, identity, recipe, export, history)| crate::catalog::EditToSave {
+                    id: *id,
+                    original: path.into(),
+                    source: identity,
+                    recipe,
+                    export,
+                    history: crate::catalog::HistoryUpdate::Replace(history),
+                },
+            )
+            .collect();
+        let written = self.session.apply_file_metadata_with_edits(
+            &ids,
+            &read,
+            &locations,
+            reread.deletions,
+            &edits,
+        )?;
         report.unreadable.extend(written.unreadable);
         // The files' face regions may have changed the names suggested for faces.
         self.people_names_changed(people);

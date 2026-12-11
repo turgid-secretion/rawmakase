@@ -227,12 +227,14 @@ pub(super) fn write_edits(
 ) -> Result<()> {
     let mut written = std::collections::HashSet::new();
     for change in changes {
-        write_one(w, change, edited_at, &mut written)?;
+        write_edit_sharing(w, change, edited_at, &mut written)?;
     }
     Ok(())
 }
 
-fn write_one(
+/// [`write_edit`], leaving out the profiles and calibrations in `written`,
+/// which this transaction has stored already, and adding the ones it stores.
+pub(super) fn write_edit_sharing(
     w: &mut Write<'_>,
     change: &CheckedChange<'_>,
     edited_at: &str,

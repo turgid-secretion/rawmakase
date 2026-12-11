@@ -612,6 +612,173 @@ mod tests {
         Ok(())
     }
 
+    /// Read Metadata from Files gives every photo whose file has develop
+    /// settings a "From Metadata" step in its History at once, opened or not,
+    /// after the steps it had, on every read, changed or not, as Lightroom
+    /// does. One Undo takes a read back, History included.
+    #[test]
+    fn every_read_adds_a_from_metadata_step_to_each_photo() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let sidecar = |exposure: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                        crs:HasSettings="True" crs:Exposure2012="{exposure}"/>
+                </rdf:RDF>
+            </x:xmpmeta>"#
+            )
+        };
+        let mut paths = Vec::new();
+        for name in ["a", "b"] {
+            let path = photos.join(format!("{name}.dng"));
+            std::fs::copy(&chart, &path)?;
+            std::fs::write(photos.join(format!("{name}.xmp")), sidecar("+0.75"))?;
+            paths.push(path);
+        }
+        let catalog_path = dir.path().join("reread-history.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        let start = Instant::now();
+        let (mut core, _) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        fn library(core: &AppCore) -> &crate::app::library::core::LibraryCore {
+            core.library.as_ref().unwrap()
+        }
+        let id_of = |core: &AppCore, path: &std::path::Path| {
+            library(core)
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == path)
+                .unwrap()
+                .id
+        };
+        let (a, b) = (id_of(&core, &paths[0]), id_of(&core, &paths[1]));
+        // Photo a has an edit of its own, with a History step.
+        let own = crate::model::recipe::Recipe {
+            exposure: -0.5,
+            ..Default::default()
+        };
+        let history = crate::catalog::SavedHistory {
+            origin: Default::default(),
+            steps: vec![crate::catalog::SavedStep {
+                name: "Exposure".into(),
+                value: "-0.50".into(),
+                recipe: own.clone(),
+            }],
+            applied: 1,
+        };
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .save_edit(
+                a,
+                &paths[0],
+                &crate::storage::Identity::read(&paths[0])?,
+                &own,
+                &Default::default(),
+                crate::catalog::HistoryUpdate::Replace(&history),
+            )?;
+        let read = |core: &mut AppCore| -> anyhow::Result<()> {
+            core.library.as_mut().unwrap().read_metadata_from_files(
+                &[a, b],
+                Default::default(),
+                Default::default(),
+            )?;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while core.library.as_ref().unwrap().rereading() {
+                assert!(Instant::now() < deadline, "reread did not finish");
+                let _ = core.tick(HostState::visible_at(Instant::now()));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        };
+        let steps = |core: &AppCore, id| -> Vec<(String, f32)> {
+            let saved = library(core)
+                .session
+                .catalog()
+                .load_history(id)
+                .readable()
+                .unwrap()
+                .unwrap_or_else(|| panic!("no History"));
+            assert_eq!(saved.applied, saved.steps.len());
+            saved
+                .steps
+                .iter()
+                .map(|s| (s.name.clone(), s.recipe.exposure))
+                .collect()
+        };
+        let exposure = |core: &AppCore, id, path: &std::path::Path| {
+            library(core)
+                .session
+                .catalog()
+                .load_edit(id, path)
+                .unwrap()
+                .unwrap()
+                .recipe
+                .exposure
+        };
+        let step = |name: &str, exposure: f32| (name.to_string(), exposure);
+
+        read(&mut core)?;
+        assert_eq!(
+            steps(&core, a),
+            [step("Exposure", -0.5), step("From Metadata", 0.75)]
+        );
+        assert_eq!(steps(&core, b), [step("From Metadata", 0.75)]);
+        assert_eq!(exposure(&core, a, &paths[0]), 0.75);
+        assert_eq!(exposure(&core, b, &paths[1]), 0.75);
+
+        // Read again, unchanged: each photo still gets a step.
+        let _ = core.library.as_mut().unwrap().take_descriptive_done();
+        read(&mut core)?;
+        assert_eq!(
+            steps(&core, a),
+            [
+                step("Exposure", -0.5),
+                step("From Metadata", 0.75),
+                step("From Metadata", 0.75)
+            ]
+        );
+        assert_eq!(steps(&core, b).len(), 2);
+
+        // The file changes; then one Undo takes that read back on both photos.
+        std::fs::write(photos.join("a.xmp"), sidecar("+1.25"))?;
+        std::fs::write(photos.join("b.xmp"), sidecar("+1.25"))?;
+        let _ = core.library.as_mut().unwrap().take_descriptive_done();
+        read(&mut core)?;
+        assert_eq!(exposure(&core, a, &paths[0]), 1.25);
+        assert_eq!(
+            steps(&core, b).last().unwrap(),
+            &step("From Metadata", 1.25)
+        );
+        let done = core.library.as_mut().unwrap().take_descriptive_done();
+        assert_eq!(done.len(), 1);
+        core.library
+            .as_mut()
+            .unwrap()
+            .restore_descriptive_with_edits(
+                &done[0].before,
+                &done[0].after,
+                &done[0].ratings_before,
+                &done[0].edits_before,
+            )?;
+        assert_eq!(exposure(&core, a, &paths[0]), 0.75);
+        assert_eq!(steps(&core, a).len(), 3);
+        assert_eq!(steps(&core, b).len(), 2);
+
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
     /// Headless `AppCore::tick` flushes a dirty Develop edit before committing
     /// Read Metadata from Files (never deadlocking against deferred autosave),
     /// respects `holds_catalog_writes()`, and aborts cleanly if flushing fails.
@@ -652,10 +819,11 @@ mod tests {
         // Hold catalog writes while reread finishes reading on the worker:
         // `tick_visible_core` must wait instead of committing under the lock.
         assert!(core.activity.begin_file_change());
-        core.library
-            .as_mut()
-            .unwrap()
-            .read_metadata_from_files(&[first])?;
+        core.library.as_mut().unwrap().read_metadata_from_files(
+            &[first],
+            Default::default(),
+            Default::default(),
+        )?;
         let wait_ready = Instant::now() + Duration::from_secs(10);
         while !core.library.as_ref().unwrap().reread_is_ready() {
             assert!(Instant::now() < wait_ready, "reread worker did not finish");
@@ -726,10 +894,11 @@ mod tests {
             .edit
             .save_state_mut()
             .mark_changed_at(Instant::now());
-        core.library
-            .as_mut()
-            .unwrap()
-            .read_metadata_from_files(&[first])?;
+        core.library.as_mut().unwrap().read_metadata_from_files(
+            &[first],
+            Default::default(),
+            Default::default(),
+        )?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while core.library.as_ref().unwrap().rereading() {
             assert!(Instant::now() < deadline, "failed-flush reread deadlocked");

@@ -1319,11 +1319,11 @@ fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> a
             </rdf:RDF>
         </x:xmpmeta>"#,
     )?;
-    e.core
-        .library
-        .as_mut()
-        .unwrap()
-        .read_metadata_from_files(&[b.0])?;
+    e.core.library.as_mut().unwrap().read_metadata_from_files(
+        &[b.0],
+        Default::default(),
+        Default::default(),
+    )?;
     // Edit A while reread is active without drawing yet: Auto Sync queues a
     // Waiting batch targeting B that `auto_sync_held()` holds until reread
     // hands off to `flush()`.
@@ -1354,7 +1354,10 @@ fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> a
             "expected sidecar develop on B, got {:?}",
             rec.lightroom()
         );
-        assert!(rec.saved(&b.1)?.is_none());
+        // Worked out as it was read, as a step of B's History.
+        assert_eq!(rec.saved(&b.1)?.unwrap().recipe.exposure, 1.5);
+        let history = cat.load_history(b.0).readable()?.unwrap();
+        assert_eq!(history.steps.last().unwrap().name, "From Metadata");
     }
     // Undoing Read Metadata from Files restores B to the settled Auto Sync edit (-0.5).
     e.sync_undo();
@@ -1378,11 +1381,11 @@ fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> a
             </rdf:RDF>
         </x:xmpmeta>"#,
     )?;
-    e.core
-        .library
-        .as_mut()
-        .unwrap()
-        .read_metadata_from_files(&[a.0])?;
+    e.core.library.as_mut().unwrap().read_metadata_from_files(
+        &[a.0],
+        Default::default(),
+        Default::default(),
+    )?;
     e.change_edit(None, |r| r.exposure = -0.25);
     e.sync_undo();
     assert!(!e.auto_sync.waiting.is_empty());

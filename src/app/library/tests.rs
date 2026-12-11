@@ -4358,7 +4358,7 @@ fn read_metadata_from_files_is_one_command_that_undo_reverses() -> Result<()> {
           xmlns:xmp="http://ns.adobe.com/xap/1.0/" dc:title="From the file" xmp:Rating="5" xmp:Label="Red"/>
         </rdf:RDF></x:xmpmeta>"#,
     )?;
-    library.read_metadata_from_files(&[id])?;
+    library.read_metadata_from_files(&[id], Default::default(), Default::default())?;
     // Read in the background, then written.
     while library.reread.is_some() {
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -6602,7 +6602,7 @@ fn read_metadata_from_files_fills_the_cameras_gps() -> Result<()> {
         .session
         .catalog_mut_for_tests()
         .clear_location(&[b])?;
-    library.read_metadata_from_files(&[a, b, c])?;
+    library.read_metadata_from_files(&[a, b, c], Default::default(), Default::default())?;
     while library.reread.is_some() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         library.poll_reread();
@@ -7266,7 +7266,7 @@ fn read_metadata_from_files_imports_sidecar_develop_and_undoes() -> Result<()> {
             </rdf:RDF>
         </x:xmpmeta>"#,
     )?;
-    library.read_metadata_from_files(&[id])?;
+    library.read_metadata_from_files(&[id], Default::default(), Default::default())?;
     while library.reread.is_some() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         library.poll_reread();
@@ -7284,13 +7284,13 @@ fn read_metadata_from_files_imports_sidecar_develop_and_undoes() -> Result<()> {
     assert!(record.saved(&nef)?.is_none());
 
     // Cancelling an in-flight reread clears pending edit signals and leaves the catalog intact.
-    library.read_metadata_from_files(&[id])?;
+    library.read_metadata_from_files(&[id], Default::default(), Default::default())?;
     library.cancel_reread();
     assert_eq!(library.take_reread_finished(), Some(Vec::new()));
     assert!(library.photo(id).unwrap().has_lightroom_edits);
 
     // A generation mismatch while rereading never re-emits stale edited IDs.
-    library.read_metadata_from_files(&[id])?;
+    library.read_metadata_from_files(&[id], Default::default(), Default::default())?;
     library.refresh()?;
     while library.reread.is_some() {
         std::thread::sleep(std::time::Duration::from_millis(5));

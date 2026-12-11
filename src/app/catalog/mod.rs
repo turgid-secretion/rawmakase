@@ -1271,9 +1271,9 @@ impl Editor {
             &title,
             "Replaces title, caption, keywords and other metadata in the \
              catalog with the values in the files, including your edits. \
-             Develop settings in a file replace the photo's edit, with its \
-             masks and History. Fields the files don't have are kept. \
-             Virtual copies are not read.",
+             Develop settings in a file replace the photo's edit and masks, \
+             as a \"From Metadata\" step in its History. Fields the files \
+             don't have are kept. Virtual copies are not read.",
             false,
             &[("Cancel", false), ("Read", true)],
             false,
@@ -1284,10 +1284,14 @@ impl Editor {
         if !read || !self.ready_for_catalog() {
             return;
         }
+        let libraries = self.core.libraries.clone();
+        let defaults = self.core.raw_defaults().clone();
         let Some(library) = &mut self.core.library else {
             return;
         };
-        library.read_metadata_from_files(&ids).ok();
+        library
+            .read_metadata_from_files(&ids, libraries, defaults)
+            .ok();
         self.core.messages.absorb(&mut library.messages);
     }
     /// Removes virtual copy `id` once confirmed.

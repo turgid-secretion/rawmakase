@@ -698,9 +698,36 @@ impl Catalog {
         let mut report = SidecarReport::default();
         // Files are checked and Histories encoded before the write lock, as a
         // save does; a photo whose edit fails that is left as it was.
+        // Each edit is prepared on a thread of its own share: checking its file
+        // and encoding its History is most of what a read's save costs.
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 8);
+        let shares: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = edits
+                .chunks(edits.len().div_ceil(workers).max(1))
+                .map(|share| {
+                    scope.spawn(move || {
+                        share
+                            .iter()
+                            .map(|edit| {
+                                (
+                                    edit,
+                                    super::edit_rows::prepare(&super::EditChange::Save(edit)),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join()).collect()
+        });
         let mut prepared = std::collections::HashMap::new();
-        for edit in edits {
-            match self.prepare_edit(&super::EditChange::Save(edit)) {
+        for (edit, result) in shares
+            .into_iter()
+            .flat_map(|s| s.expect("edit preparation panicked"))
+        {
+            match result {
                 Ok(change) => {
                     prepared.insert(edit.id, change);
                 }

@@ -112,28 +112,7 @@ impl Catalog {
         &self,
         change: &EditChange<'_, 'a>,
     ) -> Result<PreparedChange<'a>> {
-        let e = match change {
-            EditChange::Clear(e) => {
-                let now = check_original_file(e.original, e.source, "cleared")?;
-                return Ok(PreparedChange {
-                    id: e.id,
-                    now,
-                    save: None,
-                });
-            }
-            EditChange::Save(e) => e,
-        };
-        let now = check_original_file(e.original, e.source, "saved")?;
-        // Stored for the file as it is, so a new modification time alone
-        // (issue #870) is taken up by the next save. For a photo whose original
-        // is absent, that is the identity recorded for its editable preview: an
-        // ordinary one, which older releases read as they always have.
-        let save = self.checked(&now, e.recipe, e.export, e.history)?;
-        Ok(PreparedChange {
-            id: e.id,
-            now,
-            save: Some(save),
-        })
+        prepare(change)
     }
     /// Checks the edit of a photo not yet in the catalog, as [`Self::prepare_edit`]
     /// checks a save, for the file `identity` names: the one the edit was
@@ -144,52 +123,79 @@ impl Catalog {
         recipe: &Recipe,
         export: &ExportOptions,
     ) -> Result<CheckedNew> {
-        Ok(CheckedNew(self.checked(
+        Ok(CheckedNew(checked(
             identity,
             recipe,
             export,
             HistoryUpdate::Keep,
         )?))
     }
-    /// A valid edit for the file `identity` names, as its rows store it.
-    fn checked<'a>(
-        &self,
-        identity: &Identity,
-        recipe: &Recipe,
-        export: &ExportOptions,
-        history: HistoryUpdate<'a>,
-    ) -> Result<Checked<'a>> {
-        recipe.validate()?;
-        export.validate()?;
-        let (saved, local) = recipe.split_local();
-        let history_ids = match history {
-            HistoryUpdate::Replace(h) => h.mask_asset_ids(),
-            HistoryUpdate::Keep => Default::default(),
-        };
-        let assets = self.assets_of(recipe.mask_asset_ids().chain(history_ids))?;
-        // The recipe and every History state in the catalog's stored form, each
-        // profile and calibration stored once.
-        let mut storer = crate::model::stored_recipe::Storer::new();
-        let stored = storer.to_stored(&saved).to_text();
-        let history_data = match history {
-            HistoryUpdate::Replace(h) if !h.steps.is_empty() => {
-                Some(super::develop_history::encode(h, &mut storer)?)
-            }
-            _ => None,
-        };
-        Ok(Checked {
-            recipe: stored,
-            export: serde_json::to_string(export)?,
-            identity: serde_json::to_string(identity)?,
-            local: (!local.is_empty())
-                .then(|| serde_json::to_string(&local))
-                .transpose()?,
-            history,
-            history_data,
-            assets,
-            recipe_assets: storer.into_assets(),
-        })
-    }
+}
+
+/// [`Catalog::prepare_edit`], which reads nothing of the catalog: edits can be
+/// prepared on any thread.
+pub(super) fn prepare<'a>(change: &EditChange<'_, 'a>) -> Result<PreparedChange<'a>> {
+    let e = match change {
+        EditChange::Clear(e) => {
+            let now = check_original_file(e.original, e.source, "cleared")?;
+            return Ok(PreparedChange {
+                id: e.id,
+                now,
+                save: None,
+            });
+        }
+        EditChange::Save(e) => e,
+    };
+    let now = check_original_file(e.original, e.source, "saved")?;
+    // Stored for the file as it is, so a new modification time alone
+    // (issue #870) is taken up by the next save. For a photo whose original
+    // is absent, that is the identity recorded for its editable preview: an
+    // ordinary one, which older releases read as they always have.
+    let save = checked(&now, e.recipe, e.export, e.history)?;
+    Ok(PreparedChange {
+        id: e.id,
+        now,
+        save: Some(save),
+    })
+}
+
+/// A valid edit for the file `identity` names, as its rows store it.
+fn checked<'a>(
+    identity: &Identity,
+    recipe: &Recipe,
+    export: &ExportOptions,
+    history: HistoryUpdate<'a>,
+) -> Result<Checked<'a>> {
+    recipe.validate()?;
+    export.validate()?;
+    let (saved, local) = recipe.split_local();
+    let history_ids = match history {
+        HistoryUpdate::Replace(h) => h.mask_asset_ids(),
+        HistoryUpdate::Keep => Default::default(),
+    };
+    let assets = super::mask_assets::assets_of(recipe.mask_asset_ids().chain(history_ids))?;
+    // The recipe and every History state in the catalog's stored form, each
+    // profile and calibration stored once.
+    let mut storer = crate::model::stored_recipe::Storer::new();
+    let stored = storer.to_stored(&saved).to_text();
+    let history_data = match history {
+        HistoryUpdate::Replace(h) if !h.steps.is_empty() => {
+            Some(super::develop_history::encode(h, &mut storer)?)
+        }
+        _ => None,
+    };
+    Ok(Checked {
+        recipe: stored,
+        export: serde_json::to_string(export)?,
+        identity: serde_json::to_string(identity)?,
+        local: (!local.is_empty())
+            .then(|| serde_json::to_string(&local))
+            .transpose()?,
+        history,
+        history_data,
+        assets,
+        recipe_assets: storer.into_assets(),
+    })
 }
 
 /// The identity of `original` on disk now, when it is still the photo `source`

@@ -51,8 +51,17 @@ type PhotoRead = (
     Option<Result<Converted, String>>,
 );
 
+/// The History step a read adds to each photo whose file has develop settings.
+const FROM_METADATA: &str = "From Metadata";
+
 /// What a photo's edit was when the read started, to work out its settings from.
-type Started = std::collections::HashMap<std::path::PathBuf, (crate::edits::EditRecord, u64)>;
+struct Started {
+    record: crate::edits::EditRecord,
+    stamp: u64,
+    /// The settings the last read worked out, while its step is the photo's
+    /// last.
+    last_read: Option<crate::model::recipe::Recipe>,
+}
 
 /// Works out the develop settings `packet` give the photo at `path`, and its
 /// edit before, from `started`, as Develop opens a photo not open
@@ -61,7 +70,7 @@ type Started = std::collections::HashMap<std::path::PathBuf, (crate::edits::Edit
 fn convert(
     path: &std::path::Path,
     packet: &str,
-    started: &(crate::edits::EditRecord, u64),
+    started: &Started,
     converting: &Converting,
 ) -> Result<Converted> {
     let identity = crate::storage::Identity::read(path)?;
@@ -82,12 +91,23 @@ fn convert(
         profiles,
         cancel,
     );
-    let (record, stamp) = started;
+    let Started {
+        record,
+        stamp,
+        last_read,
+    } = started;
     let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
         .resolve(&metadata, &profiles)?;
-    let after = crate::edits::Start::Lightroom(packet.to_owned())
-        .resolve(&metadata, &profiles)?
-        .recipe;
+    // Settings unchanged in the file since the read whose step is still the
+    // photo's last are what that read worked out.
+    let after = match last_read {
+        Some(last) if record.lightroom.as_deref() == Some(packet) => last.clone(),
+        _ => {
+            crate::edits::Start::Lightroom(packet.to_owned())
+                .resolve(&metadata, &profiles)?
+                .recipe
+        }
+    };
     Ok(Converted {
         identity,
         before,
@@ -317,12 +337,31 @@ impl LibraryCore {
         // Each photo's edit now, for its History's step before the file's: one
         // that can't be read has its file's settings worked out when it opens.
         let catalog = self.session.catalog();
-        let started: Started = photos
+        let started: std::collections::HashMap<std::path::PathBuf, Started> = photos
             .iter()
             .filter_map(|(id, path)| {
                 let record = catalog.edit_record(*id).ok()?;
                 let stamp = catalog.edit_stamp(*id).ok()?;
-                Some((path.clone(), (record, stamp)))
+                let last_read = match (&record.lightroom, &record.recipe) {
+                    (Some(_), Some(_)) => match catalog.load_history(*id) {
+                        crate::catalog::StoredHistory::Saved(h) if h.applied == h.steps.len() => h
+                            .steps
+                            .into_iter()
+                            .last()
+                            .filter(|s| s.name == FROM_METADATA)
+                            .map(|s| s.recipe),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                Some((
+                    path.clone(),
+                    Started {
+                        record,
+                        stamp,
+                        last_read,
+                    },
+                ))
             })
             .collect();
         let workers = std::thread::available_parallelism()
@@ -543,7 +582,7 @@ impl LibraryCore {
                 history.set_always(
                     &c.after,
                     &mut current,
-                    crate::edit_session::history::Step::new("From Metadata", ""),
+                    crate::edit_session::history::Step::new(FROM_METADATA, ""),
                 );
                 Some((
                     *id,

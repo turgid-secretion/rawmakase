@@ -750,6 +750,35 @@ mod tests {
         );
         assert_eq!(steps(&core, b).len(), 2);
 
+        // Photo b is edited after the read, its History left as it was: reading
+        // the file again, unchanged, takes the file's settings again.
+        let edited = crate::model::recipe::Recipe {
+            exposure: -1.,
+            ..Default::default()
+        };
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .save_edit(
+                b,
+                &paths[1],
+                &crate::storage::Identity::read(&paths[1])?,
+                &edited,
+                &Default::default(),
+                crate::catalog::HistoryUpdate::Keep,
+            )?;
+        let _ = core.library.as_mut().unwrap().take_descriptive_done();
+        read(&mut core)?;
+        assert_eq!(exposure(&core, b, &paths[1]), 0.75);
+        // The edit made outside History is a step of its own before the read's.
+        assert_eq!(steps(&core, b).len(), 4);
+        assert_eq!(
+            steps(&core, b).last().unwrap(),
+            &step("From Metadata", 0.75)
+        );
+
         // The file changes; then one Undo takes that read back on both photos.
         std::fs::write(photos.join("a.xmp"), sidecar("+1.25"))?;
         std::fs::write(photos.join("b.xmp"), sidecar("+1.25"))?;
@@ -772,8 +801,8 @@ mod tests {
                 &done[0].edits_before,
             )?;
         assert_eq!(exposure(&core, a, &paths[0]), 0.75);
-        assert_eq!(steps(&core, a).len(), 3);
-        assert_eq!(steps(&core, b).len(), 2);
+        assert_eq!(steps(&core, a).len(), 4);
+        assert_eq!(steps(&core, b).len(), 4);
 
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())

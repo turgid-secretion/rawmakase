@@ -1696,7 +1696,11 @@ fn bench_read_metadata_then_previews() {
     let mut e = Editor::with_context(
         &ctx,
         None,
-        crate::app::preferences::session::Session::default(),
+        // Decoded RAWs are kept beside the work, not in the user's cache.
+        crate::app::preferences::session::Session {
+            decoded_cache_folder: Some(work.join("decoded")),
+            ..Default::default()
+        },
         None,
     );
     e.set_library(crate::app::library::Library::load(&catalog, ctx.clone()).unwrap());

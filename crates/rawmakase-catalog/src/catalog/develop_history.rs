@@ -261,6 +261,34 @@ pub(super) fn decode(data: &[u8], source: &dyn AssetSource) -> Result<Option<Sav
     recipe_assets::reading(source, utf8, || parse(&text))
 }
 
+/// `f` of each of `items`, in order, on up to `workers` threads.
+fn par_map<T: Send, U: Send>(items: Vec<T>, workers: usize, f: impl Fn(T) -> U + Sync) -> Vec<U> {
+    let chunk = items.len().div_ceil(workers.max(1)).max(1);
+    let mut parts: Vec<Vec<T>> = Vec::new();
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        parts.push(items.by_ref().take(chunk).collect());
+    }
+    let f = &f;
+    std::thread::scope(|scope| {
+        parts
+            .into_iter()
+            .map(|part| scope.spawn(move || part.into_iter().map(f).collect::<Vec<_>>()))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    })
+}
+
+fn stored(decoded: Result<Option<SavedHistory>>) -> StoredHistory {
+    match decoded {
+        Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
+        Ok(None) => StoredHistory::Newer,
+        Err(e) => StoredHistory::Unreadable(format!("{e:#}")),
+    }
+}
+
 impl Catalog {
     /// What is stored of the photo's Develop History, in one read: none, the
     /// History, one from a newer release, or one that can't be read and why.
@@ -279,10 +307,47 @@ impl Catalog {
             return StoredHistory::None;
         };
         let source = super::recipe_assets::ReadsSource(&self.db);
-        match decode(&data, &source) {
-            Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
-            Ok(None) => StoredHistory::Newer,
-            Err(e) => StoredHistory::Unreadable(format!("{e:#}")),
-        }
+        stored(decode(&data, &source))
+    }
+    /// [`Self::load_history`] of each of `ids`, in order, the stored Histories
+    /// unpacked and parsed on up to `workers` threads.
+    pub fn load_histories(&self, ids: &[PhotoId], workers: usize) -> Vec<StoredHistory> {
+        let data: Vec<Result<Option<Vec<u8>>, String>> = ids
+            .iter()
+            .map(|id| {
+                self.db
+                    .read_optional(
+                        sql!("SELECT data FROM develop_history WHERE photo=?"),
+                        &[id],
+                    )
+                    .map_err(|e| format!("{e:#}"))
+            })
+            .collect();
+        let texts = par_map(data, workers, |data| {
+            data.and_then(|data| {
+                data.map(|d| text(&d).map_err(|e| format!("{e:#}")))
+                    .transpose()
+            })
+        });
+        // References are resolved here, where the catalog is read.
+        let source = super::recipe_assets::ReadsSource(&self.db);
+        let texts: Vec<_> = texts
+            .into_iter()
+            .map(|text| {
+                let text = text?;
+                Ok(text.map(|text| {
+                    let refs = std::str::from_utf8(&text)
+                        .map(|utf8| recipe_assets::Resolved::new(&source, utf8))
+                        .ok();
+                    (text, refs)
+                }))
+            })
+            .collect::<Vec<Result<_, String>>>();
+        par_map(texts, workers, |text| match text {
+            Err(e) => StoredHistory::Unreadable(e),
+            Ok(None) => StoredHistory::None,
+            Ok(Some((_, None))) => StoredHistory::Unreadable("Develop History is not text".into()),
+            Ok(Some((text, Some(refs)))) => stored(refs.reading(|| parse(&text))),
+        })
     }
 }

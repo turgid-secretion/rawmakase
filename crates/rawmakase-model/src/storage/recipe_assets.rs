@@ -383,6 +383,19 @@ pub fn reading<R>(source: &dyn AssetSource, text: &str, parse: impl FnOnce() -> 
     with_scope(resolve_all(source, text, true), parse)
 }
 
+/// The references in a text, resolved as [`reading`] does, for parsing it on
+/// another thread with [`Self::reading`].
+pub struct Resolved(Scope);
+impl Resolved {
+    pub fn new(source: &dyn AssetSource, text: &str) -> Self {
+        Self(resolve_all(source, text, true))
+    }
+    /// Runs `parse` with these references.
+    pub fn reading<R>(self, parse: impl FnOnce() -> R) -> R {
+        with_scope(self.0, parse)
+    }
+}
+
 /// [`reading`] without the cache: every reference is read from `source` and
 /// verified there, whatever this process holds. The catalog's upgrade checks what
 /// it wrote this way, so a damaged row is caught even when the right value is in

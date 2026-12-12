@@ -1314,6 +1314,14 @@ fn develop_history_saves_with_the_edit_and_goes_with_the_photo() -> Result<()> {
         ],
     )?;
     assert_eq!(c.load_history(id), StoredHistory::Newer);
+    // Several read at once read as each alone.
+    let several = |c: &Catalog| {
+        assert_eq!(
+            c.load_histories(&[id, id, id], 2),
+            vec![c.load_history(id), c.load_history(id), c.load_history(id)]
+        )
+    };
+    several(&c);
     // A damaged one is reported as unreadable, with why, not as a newer release's.
     let stored = |c: &Catalog| -> Result<Vec<u8>> {
         Ok(c.db_for_tests().query_row(
@@ -1337,11 +1345,13 @@ fn develop_history_saves_with_the_edit_and_goes_with_the_photo() -> Result<()> {
             panic!("a damaged History read as {:?}", c.load_history(id));
         };
         assert!(!why.is_empty());
+        several(&c);
     }
     c.db_for_tests().execute(
         "UPDATE develop_history SET data=? WHERE photo=?",
         rusqlite::params![later, id.0],
     )?;
+    several(&c);
     // Saving that keeps it (an export-only change) keeps that History.
     c.save_edit(
         id,

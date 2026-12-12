@@ -32,7 +32,9 @@ struct Converted {
     /// The file the settings were worked out for.
     identity: crate::storage::Identity,
     before: crate::edits::Resolved,
-    after: crate::model::recipe::Recipe,
+    /// None when the file's settings are those the photo's edit was last read
+    /// from: they are then the last read's step, while it is the History's last.
+    after: Option<crate::model::recipe::Recipe>,
     /// The photo's edit stamp ([`crate::catalog::Catalog::edit_stamp`]) when
     /// `before` was read: edited since (an unsaved Develop edit saved before the
     /// read is written, say), it is worked out again with what follows.
@@ -58,9 +60,6 @@ const FROM_METADATA: &str = "From Metadata";
 struct Started {
     record: crate::edits::EditRecord,
     stamp: u64,
-    /// The settings the last read worked out, while its step is the photo's
-    /// last.
-    last_read: Option<crate::model::recipe::Recipe>,
 }
 
 /// Works out the develop settings `packet` give the photo at `path`, and its
@@ -91,22 +90,18 @@ fn convert(
         profiles,
         cancel,
     );
-    let Started {
-        record,
-        stamp,
-        last_read,
-    } = started;
+    let Started { record, stamp } = started;
     let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
         .resolve(&metadata, &profiles)?;
-    // Settings unchanged in the file since the read whose step is still the
-    // photo's last are what that read worked out.
-    let after = match last_read {
-        Some(last) if record.lightroom.as_deref() == Some(packet) => last.clone(),
-        _ => {
+    let unchanged = record.recipe.is_some() && record.lightroom.as_deref() == Some(packet);
+    let after = if unchanged {
+        None
+    } else {
+        Some(
             crate::edits::Start::Lightroom(packet.to_owned())
                 .resolve(&metadata, &profiles)?
-                .recipe
-        }
+                .recipe,
+        )
     };
     Ok(Converted {
         identity,
@@ -342,26 +337,7 @@ impl LibraryCore {
             .filter_map(|(id, path)| {
                 let record = catalog.edit_record(*id).ok()?;
                 let stamp = catalog.edit_stamp(*id).ok()?;
-                let last_read = match (&record.lightroom, &record.recipe) {
-                    (Some(_), Some(_)) => match catalog.load_history(*id) {
-                        crate::catalog::StoredHistory::Saved(h) if h.applied == h.steps.len() => h
-                            .steps
-                            .into_iter()
-                            .last()
-                            .filter(|s| s.name == FROM_METADATA)
-                            .map(|s| s.recipe),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                Some((
-                    path.clone(),
-                    Started {
-                        record,
-                        stamp,
-                        last_read,
-                    },
-                ))
+                Some((path.clone(), Started { record, stamp }))
             })
             .collect();
         let workers = std::thread::available_parallelism()
@@ -555,13 +531,25 @@ impl LibraryCore {
         // History, "From Metadata", as Lightroom lists every read, changed or not.
         let mut converted = reread.converted;
         let catalog = self.session.catalog();
-        let steps: Vec<_> = read
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 8);
+        let developed: Vec<_> = read
             .iter()
-            .filter(|(_, _, r)| r.develop.is_some())
-            .filter_map(|(id, path, _)| {
+            .filter(|(id, _, r)| r.develop.is_some() && converted.contains_key(id))
+            .collect();
+        let histories = catalog.load_histories(
+            &developed.iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
+            workers,
+        );
+        let mut pending: Vec<_> = developed
+            .into_iter()
+            .zip(histories)
+            .filter_map(|((id, path, r), history)| {
+                let packet = r.develop.as_deref()?;
                 let c = converted.remove(id)?.ok()?;
                 let before = if catalog.edit_stamp(*id).ok()? == c.stamp {
-                    c.before
+                    c.before.clone()
                 } else {
                     let record = catalog.edit_record(*id).ok()?;
                     crate::edits::Start::capture(&record, path, c.defaults.clone())
@@ -569,7 +557,39 @@ impl LibraryCore {
                         .ok()?
                 };
                 // A History this release can't read is not replaced.
-                let saved = catalog.load_history(*id).readable().ok()?;
+                let saved = history.readable().ok()?;
+                // Settings unchanged since the read whose step is still the
+                // photo's last are what that read worked out.
+                let after = c.after.clone().or_else(|| {
+                    let h = saved.as_ref()?;
+                    let last = h.steps.last()?;
+                    (h.applied == h.steps.len() && last.name == FROM_METADATA)
+                        .then(|| last.recipe.clone())
+                });
+                Some((*id, path, packet, c, before, saved, after))
+            })
+            .collect();
+        // The rest (edited since that read) are worked out now, on several threads.
+        let mut rest: Vec<_> = pending.iter_mut().filter(|p| p.6.is_none()).collect();
+        if !rest.is_empty() {
+            let chunk = rest.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                for part in rest.chunks_mut(chunk) {
+                    scope.spawn(move || {
+                        for (_, _, packet, c, _, _, after) in part.iter_mut().map(|p| &mut **p) {
+                            *after = crate::edits::Start::Lightroom((*packet).to_owned())
+                                .resolve(&c.metadata, &c.profiles)
+                                .ok()
+                                .map(|r| r.recipe);
+                        }
+                    });
+                }
+            });
+        }
+        let steps: Vec<_> = pending
+            .into_iter()
+            .filter_map(|(id, path, _, c, before, saved, after)| {
+                let after = after?;
                 let export = before.export;
                 let before = before.recipe;
                 let saved = saved.unwrap_or_else(|| crate::catalog::SavedHistory {
@@ -580,15 +600,15 @@ impl LibraryCore {
                 let mut history = crate::edit_session::history::History::restored(saved, &before);
                 let mut current = before;
                 history.set_always(
-                    &c.after,
+                    &after,
                     &mut current,
                     crate::edit_session::history::Step::new(FROM_METADATA, ""),
                 );
                 Some((
-                    *id,
+                    id,
                     path.clone(),
                     c.identity,
-                    c.after,
+                    after,
                     export,
                     history.saved(&current),
                 ))

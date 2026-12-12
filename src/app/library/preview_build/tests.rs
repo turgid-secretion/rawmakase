@@ -1804,5 +1804,10 @@ fn bench_read_metadata_then_previews() {
         read(&mut e, &format!("run {} changed", run + 1));
         read(&mut e, &format!("run {} unchanged", run + 1));
     }
+    // Then `RM_BENCH_UNCHANGED` more unchanged reads, each adding a History step.
+    let more: usize = std::env::var("RM_BENCH_UNCHANGED").map_or(0, |r| r.parse().unwrap());
+    for n in 0..more {
+        read(&mut e, &format!("extra {} unchanged", n + 1));
+    }
     let _ = e.exit_within(Duration::from_secs(30));
 }

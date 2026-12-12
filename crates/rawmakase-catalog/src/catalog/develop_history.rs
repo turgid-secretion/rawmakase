@@ -281,6 +281,12 @@ fn par_map<T: Send, U: Send>(items: Vec<T>, workers: usize, f: impl Fn(T) -> U +
     })
 }
 
+/// A History as [`Catalog::history_data`] gives it, read on any thread with its
+/// references resolved through `source` ([`Catalog::asset_source`]).
+pub fn decode_history(data: &[u8], source: &dyn AssetSource) -> StoredHistory {
+    stored(decode(data, source))
+}
+
 fn stored(decoded: Result<Option<SavedHistory>>) -> StoredHistory {
     match decoded {
         Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
@@ -308,6 +314,14 @@ impl Catalog {
         };
         let source = super::recipe_assets::ReadsSource(&self.db);
         stored(decode(&data, &source))
+    }
+    /// The photo's History as stored, unread, to read with [`decode_history`] and
+    /// to tell whether it changed since.
+    pub fn history_data(&self, id: PhotoId) -> Result<Option<Vec<u8>>> {
+        self.db.read_optional(
+            sql!("SELECT data FROM develop_history WHERE photo=?"),
+            &[&id],
+        )
     }
     /// [`Self::load_history`] of each of `ids`, in order, the stored Histories
     /// unpacked and parsed on up to `workers` threads.

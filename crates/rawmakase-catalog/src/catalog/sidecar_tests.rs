@@ -1185,7 +1185,14 @@ fn read_metadata_writes_converted_edits_with_the_read() -> Result<()> {
             history: HistoryUpdate::Replace(&with_step),
         },
     ];
-    let report = cat.apply_file_metadata_with_edits(&reads, &[], Merge::Overwrite, None, &edits)?;
+    let report = cat.apply_file_metadata_with_edits(
+        &reads,
+        &[],
+        Merge::Overwrite,
+        None,
+        &edits,
+        Vec::new(),
+    )?;
 
     assert_eq!(cat.load_edit(ids[0], &nefs[0])?.unwrap().recipe, read);
     assert_eq!(cat.load_history(ids[0]).readable()?, Some(with_step));

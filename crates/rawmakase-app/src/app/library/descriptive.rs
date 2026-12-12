@@ -24,6 +24,8 @@ type FilesRead = (
 struct Converting {
     libraries: crate::libraries::Libraries,
     defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
+    /// Where the catalog's Histories resolve their profiles.
+    assets: crate::storage::recipe_assets::SharedSource,
 }
 
 /// A photo's edit as it was when the read started, and the edit its file's
@@ -39,6 +41,11 @@ struct Converted {
     /// `before` was read: edited since (an unsaved Develop edit saved before the
     /// read is written, say), it is worked out again with what follows.
     stamp: u64,
+    /// The photo's History as stored when `before` was read.
+    history: Option<Vec<u8>>,
+    /// The edit and History the read saves, prepared from `before` and
+    /// `history`: taken only while both are still the photo's.
+    ready: Option<crate::catalog::PreparedEdit>,
     metadata: crate::camera_data::Metadata,
     profiles: Vec<std::sync::Arc<crate::camera_profiles::CameraProfile>>,
     defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
@@ -58,8 +65,40 @@ const FROM_METADATA: &str = "From Metadata";
 
 /// What a photo's edit was when the read started, to work out its settings from.
 struct Started {
+    id: PhotoId,
     record: crate::edits::EditRecord,
     stamp: u64,
+    history: Option<Vec<u8>>,
+}
+
+/// `saved` (none: the History is the edit alone) with a "From Metadata" step
+/// from `before` to `after` on top, as a read leaves it.
+fn with_step(
+    saved: Option<crate::catalog::SavedHistory>,
+    before: &crate::model::recipe::Recipe,
+    after: &crate::model::recipe::Recipe,
+) -> crate::catalog::SavedHistory {
+    let saved = saved.unwrap_or_else(|| crate::catalog::SavedHistory {
+        origin: before.clone(),
+        steps: Vec::new(),
+        applied: 0,
+    });
+    let mut history = crate::edit_session::history::History::restored(saved, before);
+    let mut current = before.clone();
+    history.set_always(
+        after,
+        &mut current,
+        crate::edit_session::history::Step::new(FROM_METADATA, ""),
+    );
+    history.saved(&current)
+}
+
+/// What the last read worked out, while its step is the History's last:
+/// settings unchanged in the file since are the same.
+fn last_read(saved: Option<&crate::catalog::SavedHistory>) -> Option<crate::model::recipe::Recipe> {
+    let h = saved?;
+    let last = h.steps.last()?;
+    (h.applied == h.steps.len() && last.name == FROM_METADATA).then(|| last.recipe.clone())
 }
 
 /// Works out the develop settings `packet` give the photo at `path`, and its
@@ -90,7 +129,12 @@ fn convert(
         profiles,
         cancel,
     );
-    let Started { record, stamp } = started;
+    let Started {
+        id,
+        record,
+        stamp,
+        history,
+    } = started;
     let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
         .resolve(&metadata, &profiles)?;
     let unchanged = record.recipe.is_some() && record.lightroom.as_deref() == Some(packet);
@@ -103,11 +147,44 @@ fn convert(
                 .recipe,
         )
     };
+    // The edit saved, its History packed, here rather than while the read is
+    // written. A History this release can't read is left to that write.
+    let ready = (|| {
+        let saved = match history {
+            None => None,
+            Some(data) => match crate::catalog::decode_history(data, &converting.assets) {
+                crate::catalog::StoredHistory::Saved(h) => Some(*h),
+                crate::catalog::StoredHistory::None => None,
+                _ => return None,
+            },
+        };
+        let after = match after.clone().or_else(|| last_read(saved.as_ref())) {
+            Some(after) => after,
+            None => {
+                crate::edits::Start::Lightroom(packet.to_owned())
+                    .resolve(&metadata, &profiles)
+                    .ok()?
+                    .recipe
+            }
+        };
+        let history = with_step(saved, &before.recipe, &after);
+        crate::catalog::PreparedEdit::new(&crate::catalog::EditToSave {
+            id: *id,
+            original: path.into(),
+            source: &identity,
+            recipe: &after,
+            export: &before.export,
+            history: crate::catalog::HistoryUpdate::Replace(&history),
+        })
+        .ok()
+    })();
     Ok(Converted {
         identity,
         before,
         after,
         stamp: *stamp,
+        history: history.clone(),
+        ready,
         metadata,
         profiles,
         defaults: converting.defaults.clone(),
@@ -309,6 +386,7 @@ impl LibraryCore {
         let converting = Converting {
             libraries,
             defaults,
+            assets: self.session.catalog().asset_source(),
         };
         let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let photos: Vec<(PhotoId, std::path::PathBuf)> = self
@@ -337,7 +415,16 @@ impl LibraryCore {
             .filter_map(|(id, path)| {
                 let record = catalog.edit_record(*id).ok()?;
                 let stamp = catalog.edit_stamp(*id).ok()?;
-                Some((path.clone(), Started { record, stamp }))
+                let history = catalog.history_data(*id).ok()?;
+                Some((
+                    path.clone(),
+                    Started {
+                        id: *id,
+                        record,
+                        stamp,
+                        history,
+                    },
+                ))
             })
             .collect();
         let workers = std::thread::available_parallelism()
@@ -534,6 +621,22 @@ impl LibraryCore {
         let workers = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .clamp(1, 8);
+        // Edits prepared while the files were read are saved as they are while
+        // the photo's edit and History are still what they were prepared from.
+        let mut ready = Vec::new();
+        for (id, ..) in read.iter().filter(|(.., r)| r.develop.is_some()) {
+            let Some(Ok(c)) = converted.get_mut(id) else {
+                continue;
+            };
+            if c.ready.is_some()
+                && catalog.edit_stamp(*id).ok() == Some(c.stamp)
+                && catalog.history_data(*id).ok().as_ref() == Some(&c.history)
+            {
+                ready.extend(c.ready.take());
+                converted.remove(id);
+            }
+        }
+        // The others are worked out here.
         let developed: Vec<_> = read
             .iter()
             .filter(|(id, _, r)| r.develop.is_some() && converted.contains_key(id))
@@ -560,12 +663,7 @@ impl LibraryCore {
                 let saved = history.readable().ok()?;
                 // Settings unchanged since the read whose step is still the
                 // photo's last are what that read worked out.
-                let after = c.after.clone().or_else(|| {
-                    let h = saved.as_ref()?;
-                    let last = h.steps.last()?;
-                    (h.applied == h.steps.len() && last.name == FROM_METADATA)
-                        .then(|| last.recipe.clone())
-                });
+                let after = c.after.clone().or_else(|| last_read(saved.as_ref()));
                 Some((*id, path, packet, c, before, saved, after))
             })
             .collect();
@@ -590,28 +688,8 @@ impl LibraryCore {
             .into_iter()
             .filter_map(|(id, path, _, c, before, saved, after)| {
                 let after = after?;
-                let export = before.export;
-                let before = before.recipe;
-                let saved = saved.unwrap_or_else(|| crate::catalog::SavedHistory {
-                    origin: before.clone(),
-                    steps: Vec::new(),
-                    applied: 0,
-                });
-                let mut history = crate::edit_session::history::History::restored(saved, &before);
-                let mut current = before;
-                history.set_always(
-                    &after,
-                    &mut current,
-                    crate::edit_session::history::Step::new(FROM_METADATA, ""),
-                );
-                Some((
-                    id,
-                    path.clone(),
-                    c.identity,
-                    after,
-                    export,
-                    history.saved(&current),
-                ))
+                let history = with_step(saved, &before.recipe, &after);
+                Some((id, path.clone(), c.identity, after, before.export, history))
             })
             .collect();
         let edits: Vec<_> = steps
@@ -633,6 +711,7 @@ impl LibraryCore {
             &locations,
             reread.deletions,
             &edits,
+            ready,
         )?;
         report.unreadable.extend(written.unreadable);
         // The files' face regions may have changed the names suggested for faces.

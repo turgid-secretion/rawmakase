@@ -680,7 +680,7 @@ impl Catalog {
         merge: Merge,
         deletions: Option<i64>,
     ) -> Result<SidecarReport> {
-        self.apply_file_metadata_with_edits(reads, locations, merge, deletions, &[])
+        self.apply_file_metadata_with_edits(reads, locations, merge, deletions, &[], Vec::new())
     }
     /// [`Self::apply_file_metadata`], saving `edits` in the same transaction:
     /// each photo's develop settings as converted, with its History. A
@@ -694,6 +694,7 @@ impl Catalog {
         merge: Merge,
         deletions: Option<i64>,
         edits: &[super::EditToSave<'_>],
+        ready: Vec<super::PreparedEdit>,
     ) -> Result<SidecarReport> {
         let mut report = SidecarReport::default();
         // Files are checked and Histories encoded before the write lock, as a
@@ -722,7 +723,11 @@ impl Catalog {
                 .collect();
             handles.into_iter().map(|h| h.join()).collect()
         });
-        let mut prepared = std::collections::HashMap::new();
+        // Edits prepared ahead are taken as they are.
+        let mut prepared: std::collections::HashMap<_, _> = ready
+            .into_iter()
+            .map(|r| (r.id(), r.into_change()))
+            .collect();
         for (edit, result) in shares
             .into_iter()
             .flat_map(|s| s.expect("edit preparation panicked"))

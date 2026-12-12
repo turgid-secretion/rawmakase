@@ -209,7 +209,7 @@ impl CatalogSession {
         locations: &[(PhotoId, crate::metadata::Location)],
         deletions: i64,
     ) -> Result<SidecarReport> {
-        self.apply_file_metadata_with_edits(ids, read, locations, deletions, &[])
+        self.apply_file_metadata_with_edits(ids, read, locations, deletions, &[], Vec::new())
     }
     /// [`Self::apply_file_metadata`], saving `edits`, the photos' develop
     /// settings as converted with their History, in the same transaction
@@ -221,6 +221,7 @@ impl CatalogSession {
         locations: &[(PhotoId, crate::metadata::Location)],
         deletions: i64,
         edits: &[crate::catalog::EditToSave<'_>],
+        ready: Vec<crate::catalog::PreparedEdit>,
     ) -> Result<SidecarReport> {
         self.changed();
         let written = self.catalog.apply_file_metadata_with_edits(
@@ -229,6 +230,7 @@ impl CatalogSession {
             Merge::Overwrite,
             Some(deletions),
             edits,
+            ready,
         )?;
         self.refresh_photos(ids)?;
         Ok(written)

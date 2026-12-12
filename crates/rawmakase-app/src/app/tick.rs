@@ -804,6 +804,67 @@ mod tests {
         assert_eq!(steps(&core, a).len(), 4);
         assert_eq!(steps(&core, b).len(), 4);
 
+        // Edited after the files are read, before what they hold is written:
+        // a's History gains a step that leaves its settings as they were, b's
+        // settings change. The read's step goes on top of what each has then.
+        core.library.as_mut().unwrap().read_metadata_from_files(
+            &[a, b],
+            Default::default(),
+            Default::default(),
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !core.library.as_mut().unwrap().poll_reread_batch() {
+            assert!(Instant::now() < deadline, "files were not read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let catalog = core
+            .library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests();
+        let mut history = catalog.load_history(a).readable().unwrap().unwrap();
+        let same = history.steps.last().unwrap().recipe.clone();
+        history.steps.push(crate::catalog::SavedStep {
+            name: "Same".into(),
+            value: String::new(),
+            recipe: same.clone(),
+        });
+        history.applied = history.steps.len();
+        catalog.save_edit(
+            a,
+            &paths[0],
+            &crate::storage::Identity::read(&paths[0])?,
+            &same,
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Replace(&history),
+        )?;
+        catalog.save_edit(
+            b,
+            &paths[1],
+            &crate::storage::Identity::read(&paths[1])?,
+            &crate::model::recipe::Recipe {
+                exposure: -2.,
+                ..Default::default()
+            },
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while core.library.as_ref().unwrap().rereading() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            let _ = core.tick(HostState::visible_at(Instant::now()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let last_two = |core: &AppCore, id| steps(core, id).split_off(4);
+        assert_eq!(
+            last_two(&core, a),
+            [step("Same", 0.75), step("From Metadata", 1.25)]
+        );
+        let b_steps = last_two(&core, b);
+        assert_eq!(b_steps[0].1, -2.);
+        assert_eq!(b_steps[1], step("From Metadata", 1.25));
+
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())
     }

@@ -214,6 +214,9 @@ pub struct Reread {
     deletions: i64,
     /// All background file reads have arrived and are waiting to commit.
     done: bool,
+    /// Frames drawn since `done`: the status line says the read is being
+    /// written before the frame that writes it, which draws nothing until done.
+    shown: u8,
 }
 
 pub use super::undo_commands::DescriptiveCommand;
@@ -476,6 +479,7 @@ impl LibraryCore {
             generation: self.session.generation(),
             deletions,
             done: false,
+            shown: 0,
         });
         Ok(())
     }
@@ -544,11 +548,15 @@ impl LibraryCore {
     /// batches (while [`Self::rereading`] is `false`) before passing it to
     /// [`Self::finish_ready_reread`].
     pub fn take_ready_reread(&mut self) -> Option<Reread> {
-        if self.reread_is_ready() {
-            self.reread.take()
-        } else {
-            None
+        let reread = self.reread.as_mut().filter(|r| r.done)?;
+        // The frame that sees the files read draws the status line before it
+        // knows, and the next draws it saying so: the one after writes.
+        if reread.shown < 2 {
+            reread.shown += 1;
+            (self.wake)();
+            return None;
         }
+        self.reread.take()
     }
     /// Commits a ready Read Metadata from Files batch to the catalog (after
     /// any dirty Develop edit, in-flight autosave, and waiting Auto Sync have

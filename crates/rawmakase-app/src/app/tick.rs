@@ -850,6 +850,19 @@ mod tests {
             &Default::default(),
             crate::catalog::HistoryUpdate::Keep,
         )?;
+        // The status line says the read is being saved for two frames before
+        // the frame that saves it.
+        let status = |core: &AppCore| {
+            core.core_work_status(crate::app::work_core::Kind::MetadataReread)
+                .map(|w| w.text)
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                status(&core).as_deref(),
+                Some("Saving metadata read from files…")
+            );
+            assert!(core.library.as_mut().unwrap().take_ready_reread().is_none());
+        }
         let deadline = Instant::now() + Duration::from_secs(30);
         while core.library.as_ref().unwrap().rereading() {
             assert!(Instant::now() < deadline, "reread did not finish");

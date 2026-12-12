@@ -1756,6 +1756,8 @@ fn bench_read_metadata_then_previews() {
             std::fs::write(path, changed).unwrap();
         }
     };
+    // Stages, timed apart: Start (the call), Read files (until the frame that
+    // finishes the read), Commit (that frame, on the UI thread), Previews (after).
     let read = |e: &mut Editor, what: &str| {
         let t = Instant::now();
         e.core
@@ -1764,18 +1766,34 @@ fn bench_read_metadata_then_previews() {
             .unwrap()
             .read_metadata_from_files(&ids)
             .unwrap();
+        let start = t.elapsed().as_secs_f64();
+        let mut longest_frame = 0f64;
+        let mut commit = 0f64;
+        let mut files_end = t.elapsed().as_secs_f64();
         while e.core.library.as_ref().unwrap().rereading() {
+            let f = Instant::now();
+            let before = t.elapsed().as_secs_f64();
             ctx.run_ui(egui::RawInput::default(), |ui| e.draw(ui))
                 .textures_delta
                 .clear();
-            std::thread::sleep(Duration::from_millis(1));
+            let frame = f.elapsed().as_secs_f64();
+            if e.core.library.as_ref().unwrap().rereading() {
+                longest_frame = longest_frame.max(frame);
+                std::thread::sleep(Duration::from_millis(1));
+            } else {
+                files_end = before;
+                commit = frame;
+            }
         }
         let read = t.elapsed().as_secs_f64();
         let q = e.build_previews(&ids, PreviewKind::Standard).unwrap();
         let done = settle_all(e, q.queued);
+        let total = t.elapsed().as_secs_f64();
         println!(
-            "{what}: read {read:.2} s, read and previews {:.2} s ({} queued, {done})",
-            t.elapsed().as_secs_f64(),
+            "{what}: start {start:.3} s, read files {:.3} s, commit {commit:.3} s (frozen {:.3} s, longest other frame {longest_frame:.3} s), read done {read:.3} s, previews {:.2} s, total {total:.2} s ({} queued, {done})",
+            files_end - start,
+            start + commit,
+            total - read,
             q.queued
         );
     };

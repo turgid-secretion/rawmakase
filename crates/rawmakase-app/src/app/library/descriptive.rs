@@ -674,14 +674,25 @@ impl LibraryCore {
             .collect();
         // A photo whose develop settings the read replaces without a step (its
         // settings couldn't be worked out, or its History is a later release's)
-        // is written only while its edit is what it is now.
-        for (id, ..) in read.iter().filter(|(.., r)| r.develop.is_some()) {
-            if !states.contains_key(id)
-                && let Ok(state) = catalog.edit_state(*id)
-            {
-                states.insert(*id, state);
+        // is written only while its edit is what it is now; one whose edit
+        // can't be read for that is left as it is.
+        let mut unchecked = std::collections::HashSet::new();
+        for (id, path, _) in read.iter().filter(|(.., r)| r.develop.is_some()) {
+            if states.contains_key(id) {
+                continue;
+            }
+            match catalog.edit_state(*id) {
+                Ok(state) => _ = states.insert(*id, state),
+                Err(e) => {
+                    report.unreadable.push((path.clone(), format!("{e:#}")));
+                    unchecked.insert(*id);
+                }
             }
         }
+        let read: Vec<_> = read
+            .into_iter()
+            .filter(|(id, ..)| !unchecked.contains(id))
+            .collect();
         let edits: Vec<_> = steps
             .iter()
             .map(
@@ -711,7 +722,14 @@ impl LibraryCore {
         // Undo puts back what the write found, no more: a photo it left alone
         // keeps what was saved there in between.
         let (edits_before, edits_after): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
-        let edited_ids: Vec<PhotoId> = edits_after.iter().map(|a| a.photo).collect();
+        let mut edited_ids: Vec<PhotoId> = edits_after.iter().map(|a| a.photo).collect();
+        // A photo left as it was because another window saved it is shown as
+        // saved there, in Develop too, though it is no part of this read's Undo.
+        edited_ids.extend(
+            read.iter()
+                .filter(|(_, path, _)| report.changed.contains(path))
+                .map(|(id, ..)| *id),
+        );
         if !edited_ids.is_empty() {
             self.edits_changed(edited_ids.iter().copied());
         }

@@ -785,7 +785,7 @@ impl Catalog {
             .filter(|id| !prepared.contains_key(id))
             .collect();
         let edited_at = rawmakase_model::time::now_text();
-        let (written, committed, changes) = self.db.write(|w| {
+        let (written, committed, changes) = self.db.write_immediate(|w| {
             let mut changes = Vec::new();
             let mut report = SidecarReport::default();
             let mut left = refused.clone();

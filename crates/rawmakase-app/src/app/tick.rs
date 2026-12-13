@@ -955,6 +955,58 @@ mod tests {
             "{detail}"
         );
         assert!(!detail.contains("b.dng"), "{detail}");
+        // Read again untouched, they are reported again.
+        read(&mut core)?;
+        let _ = core.tick(HostState::visible_at(Instant::now()));
+        assert!(
+            core.messages
+                .line()
+                .contains("1 file has settings not rendered yet"),
+            "{}",
+            core.messages.line()
+        );
+
+        // Export options saved while the files are read are kept.
+        core.library.as_mut().unwrap().read_metadata_from_files(
+            &[a, b],
+            Default::default(),
+            Default::default(),
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !core.library.as_mut().unwrap().poll_reread_batch() {
+            assert!(Instant::now() < deadline, "files were not read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let catalog = core
+            .library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests();
+        let saved = catalog.load_edit(a, &paths[0])?.unwrap();
+        catalog.save_edit(
+            a,
+            &paths[0],
+            &crate::storage::Identity::read(&paths[0])?,
+            &saved.recipe,
+            &crate::export_settings::ExportOptions {
+                max_edge: 1234,
+                ..Default::default()
+            },
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while core.library.as_ref().unwrap().rereading() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            let _ = core.tick(HostState::visible_at(Instant::now()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let saved = library(&core)
+            .session
+            .catalog()
+            .load_edit(a, &paths[0])?
+            .unwrap();
+        assert_eq!(saved.export.max_edge, 1234);
 
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())

@@ -1006,6 +1006,7 @@ fn a_read_rolled_back_for_one_photo_stores_its_profile_for_the_next() -> Result<
         None,
         &edits,
         Vec::new(),
+        &Default::default(),
     )?;
     assert_eq!(report.unreadable.len(), 1);
     recipe_assets::clear_cache();
@@ -1017,6 +1018,67 @@ fn a_read_rolled_back_for_one_photo_stores_its_profile_for_the_next() -> Result<
             .profile
             .as_deref(),
         Some(profile.as_ref())
+    );
+    Ok(())
+}
+
+/// A read whose edit for a photo was prepared from a state the photo has left
+/// since leaves that photo as it is, and says so.
+#[test]
+fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
+    let _cache = own_cache();
+    let mut f = Earlier::new(6, 2)?;
+    let mut cat = f.open()?;
+    let profile = large_profile(0.44);
+    let recipe = edit(&profile, 0.3);
+    let export = ExportOptions::default();
+    let identities = f
+        .photos
+        .iter()
+        .map(|(_, file)| crate::storage::Identity::read(file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let edits: Vec<EditToSave> = f
+        .photos
+        .iter()
+        .zip(&identities)
+        .map(|((id, file), identity)| EditToSave {
+            id: *id,
+            original: file.into(),
+            source: identity,
+            recipe: &recipe,
+            export: &export,
+            history: HistoryUpdate::Keep,
+        })
+        .collect();
+    let reads: Vec<_> = f
+        .photos
+        .iter()
+        .map(|(id, file)| (*id, file.clone(), FileMetadata::default()))
+        .collect();
+    let (first, second) = (f.photos[0].0, f.photos[1].0);
+    let states: std::collections::HashMap<_, _> = [
+        (first, cat.edit_state(first)?.wrapping_add(1)),
+        (second, cat.edit_state(second)?),
+    ]
+    .into();
+    let before = cat.edit_row_snapshots(&[first])?;
+    let report = cat.apply_file_metadata_with_edits(
+        &reads,
+        &[],
+        Merge::Overwrite,
+        None,
+        &edits,
+        Vec::new(),
+        &states,
+    )?;
+    assert_eq!(report.changed, [f.photos[0].1.clone()]);
+    assert_eq!(cat.edit_row_snapshots(&[first])?, before);
+    assert_eq!(
+        cat.load_edit(second, &f.photos[1].1)?
+            .unwrap()
+            .recipe
+            .exposure,
+        0.3
     );
     Ok(())
 }

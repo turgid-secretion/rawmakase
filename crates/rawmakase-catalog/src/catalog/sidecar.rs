@@ -29,11 +29,14 @@ pub struct SidecarReport {
     pub unreadable: Vec<(PathBuf, String)>,
     /// A second sidecar of a RAW, unused because the first one wins.
     pub ignored: Vec<PathBuf>,
+    /// Photos whose edit changed while their files were read, left as they are.
+    pub changed: Vec<PathBuf>,
 }
 impl SidecarReport {
     pub(super) fn add(&mut self, other: SidecarReport) {
         self.unreadable.extend(other.unreadable);
         self.ignored.extend(other.ignored);
+        self.changed.extend(other.changed);
     }
     /// "2 sidecars could not be read", or nothing to say.
     pub fn summary(&self) -> Option<String> {
@@ -47,6 +50,13 @@ impl SidecarReport {
         if n > 0 {
             parts.push(format!("{n} {} ignored", plural(n)));
         }
+        let n = self.changed.len();
+        if n > 0 {
+            let photos = if n == 1 { "photo" } else { "photos" };
+            parts.push(format!(
+                "{n} {photos} edited during the read, left as they were"
+            ));
+        }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
     /// Each unreadable file and why, and each ignored sidecar, one per line.
@@ -59,6 +69,12 @@ impl SidecarReport {
                     .iter()
                     .map(|p| format!("{}: ignored, another sidecar is used", p.display())),
             )
+            .chain(self.changed.iter().map(|p| {
+                format!(
+                    "{}: edited while its file was read; read it again",
+                    p.display()
+                )
+            }))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -680,13 +696,26 @@ impl Catalog {
         merge: Merge,
         deletions: Option<i64>,
     ) -> Result<SidecarReport> {
-        self.apply_file_metadata_with_edits(reads, locations, merge, deletions, &[], Vec::new())
+        self.apply_file_metadata_with_edits(
+            reads,
+            locations,
+            merge,
+            deletions,
+            &[],
+            Vec::new(),
+            &Default::default(),
+        )
     }
     /// [`Self::apply_file_metadata`], saving `edits` in the same transaction:
     /// each photo's develop settings as converted, with its History. A
     /// photo's edit is saved after what its files hold, and one that can't be
     /// saved leaves that photo as it was, reported as one whose values can't
-    /// be written.
+    /// be written. A photo whose [`Self::edit_state`] is no longer its value in
+    /// `states` is left as it was too, reported as changed.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a read's parts, written together"
+    )]
     pub fn apply_file_metadata_with_edits(
         &mut self,
         reads: &[(PhotoId, PathBuf, FileMetadata)],
@@ -695,6 +724,7 @@ impl Catalog {
         deletions: Option<i64>,
         edits: &[super::EditToSave<'_>],
         ready: Vec<super::PreparedEdit>,
+        states: &std::collections::HashMap<PhotoId, u64>,
     ) -> Result<SidecarReport> {
         let mut report = SidecarReport::default();
         // Files are checked and Histories encoded before the write lock, as a
@@ -764,6 +794,17 @@ impl Catalog {
                     continue;
                 }
                 let edit = prepared.remove(id);
+                // An edit worked out from a state the photo's edit has left since
+                // would overwrite what was saved in between.
+                if edit.is_some()
+                    && states
+                        .get(id)
+                        .is_some_and(|s| super::edits::edit_state(&*w, *id).ok() != Some(*s))
+                {
+                    report.changed.push(path.clone());
+                    left.insert(*id);
+                    continue;
+                }
                 // What a photo rolled back had stored is stored again by the next.
                 let own = edit.as_ref().map(|e| e.asset_ids()).unwrap_or_default();
                 // One photo that can't be written leaves the others saved.

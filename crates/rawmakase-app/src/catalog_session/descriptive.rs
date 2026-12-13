@@ -209,11 +209,23 @@ impl CatalogSession {
         locations: &[(PhotoId, crate::metadata::Location)],
         deletions: i64,
     ) -> Result<SidecarReport> {
-        self.apply_file_metadata_with_edits(ids, read, locations, deletions, &[], Vec::new())
+        self.apply_file_metadata_with_edits(
+            ids,
+            read,
+            locations,
+            deletions,
+            &[],
+            Vec::new(),
+            &Default::default(),
+        )
     }
     /// [`Self::apply_file_metadata`], saving `edits`, the photos' develop
     /// settings as converted with their History, in the same transaction
     /// ([`crate::catalog::Catalog::apply_file_metadata_with_edits`]).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a read's parts, written together"
+    )]
     pub(crate) fn apply_file_metadata_with_edits(
         &mut self,
         ids: &[PhotoId],
@@ -222,6 +234,7 @@ impl CatalogSession {
         deletions: i64,
         edits: &[crate::catalog::EditToSave<'_>],
         ready: Vec<crate::catalog::PreparedEdit>,
+        states: &std::collections::HashMap<PhotoId, u64>,
     ) -> Result<SidecarReport> {
         self.changed();
         let written = self.catalog.apply_file_metadata_with_edits(
@@ -231,6 +244,7 @@ impl CatalogSession {
             Some(deletions),
             edits,
             ready,
+            states,
         )?;
         self.refresh_photos(ids)?;
         Ok(written)

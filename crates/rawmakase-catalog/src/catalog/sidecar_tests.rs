@@ -1192,6 +1192,7 @@ fn read_metadata_writes_converted_edits_with_the_read() -> Result<()> {
         None,
         &edits,
         Vec::new(),
+        &Default::default(),
     )?;
 
     assert_eq!(cat.load_edit(ids[0], &nefs[0])?.unwrap().recipe, read);

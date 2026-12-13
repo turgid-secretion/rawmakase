@@ -1096,8 +1096,8 @@ fn fill_empty_does_not_write_sidecar_develop_underneath_existing_recipe() -> Res
 
 /// Read Metadata from Files can write each photo's settings as converted, with
 /// its History, in the read's own transaction: the file's settings, the edit
-/// and the History all land, or, for a photo whose edit can't be saved, none
-/// of them, as when its file can't be read.
+/// and the History all land. An edit that can't be saved is refused as it is
+/// prepared, before the write.
 #[test]
 fn read_metadata_writes_converted_edits_with_the_read() -> Result<()> {
     use crate::catalog::{EditToSave, HistoryUpdate, SavedHistory, SavedStep};
@@ -1185,13 +1185,15 @@ fn read_metadata_writes_converted_edits_with_the_read() -> Result<()> {
             history: HistoryUpdate::Replace(&with_step),
         },
     ];
+    // It is refused as it is prepared, before the write: the read leaves
+    // that photo out.
+    assert!(crate::catalog::PreparedEdit::new(&edits[1]).is_err());
     let (report, _) = cat.apply_file_metadata_with_edits(
-        &reads,
+        &reads[..1],
         &[],
         Merge::Overwrite,
         None,
-        &edits,
-        Vec::new(),
+        vec![crate::catalog::PreparedEdit::new(&edits[0])?],
         &Default::default(),
     )?;
 
@@ -1208,10 +1210,9 @@ fn read_metadata_writes_converted_edits_with_the_read() -> Result<()> {
             .rating)
     };
     assert_eq!(rating(ids[0])?, 5);
-    // The second photo is as it was, its rating too, and reported.
+    // The second photo is as it was, its rating too.
     assert_eq!(after[1], before[1]);
     assert_eq!(rating(ids[1])?, 1);
-    assert_eq!(report.unreadable.len(), 1);
-    assert_eq!(report.unreadable[0].0, nefs[1]);
+    assert!(report.unreadable.is_empty());
     Ok(())
 }

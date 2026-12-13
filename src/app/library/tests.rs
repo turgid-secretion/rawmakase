@@ -7246,11 +7246,10 @@ fn compare_shows_a_zoomed_region_on_the_frame_it_comes_in() -> Result<()> {
     Ok(())
 }
 
-/// Read Metadata from Files imports Lightroom develop settings from an XMP
-/// sidecar, marks the photo's edits changed for preview/Develop refresh, and
-/// records an undoable step even when only develop settings changed.
+/// Read Metadata from Files leaves a photo whose file's develop settings
+/// can't be worked out as it was, lists it, and records no step for it.
 #[test]
-fn read_metadata_from_files_imports_sidecar_develop_and_undoes() -> Result<()> {
+fn read_metadata_from_files_leaves_a_photo_it_cannot_convert() -> Result<()> {
     let (dir, mut library) = library_of(&["DSC_0001.NEF"])?;
     let nef = dir.path().join("photos/DSC_0001.NEF");
     let xmp_path = dir.path().join("photos/DSC_0001.xmp");
@@ -7272,23 +7271,24 @@ fn read_metadata_from_files_imports_sidecar_develop_and_undoes() -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(5));
         library.poll_reread();
     }
-    assert_eq!(library.take_reread_finished(), Some(vec![id]));
-    assert!(library.photo(id).unwrap().has_lightroom_edits);
-    assert!(library.session.catalog().has_edit(id)?);
-
-    // Only develop settings changed (no descriptive/rating change): Undo step
-    // is still recorded for the shared undo log.
-    let done = library.take_descriptive_done();
-    assert_eq!(done.len(), 1);
-    let record = library.session.catalog().edit_record(id)?;
-    assert!(record.lightroom().is_some());
-    assert!(record.saved(&nef)?.is_none());
+    assert_eq!(library.take_reread_finished(), Some(Vec::new()));
+    assert!(!library.photo(id).unwrap().has_lightroom_edits);
+    assert!(!library.session.catalog().has_edit(id)?);
+    assert!(library.take_descriptive_done().is_empty());
+    let left_out = library.take_reread_left_out();
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert!(
+        left_out[0].starts_with(&format!(
+            "{}: its develop settings can't be used",
+            nef.display()
+        )),
+        "{left_out:?}"
+    );
 
     // Cancelling an in-flight reread clears pending edit signals and leaves the catalog intact.
     library.read_metadata_from_files(&[id], Default::default(), Default::default())?;
     library.cancel_reread();
     assert_eq!(library.take_reread_finished(), Some(Vec::new()));
-    assert!(library.photo(id).unwrap().has_lightroom_edits);
 
     // A generation mismatch while rereading never re-emits stale edited IDs.
     library.read_metadata_from_files(&[id], Default::default(), Default::default())?;

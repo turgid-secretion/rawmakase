@@ -28,25 +28,18 @@ struct Converting {
     assets: crate::storage::recipe_assets::SharedSource,
 }
 
-/// A photo's edit as it was when the read started, and the edit its file's
-/// develop settings give it, both as Develop would open them.
+/// A photo's edit and History with its file's develop settings as a "From
+/// Metadata" step, prepared while its file was read.
 struct Converted {
-    /// The file the settings were worked out for.
-    identity: crate::storage::Identity,
-    before: crate::edits::Resolved,
-    after: crate::model::recipe::Recipe,
     /// The file's settings not rendered yet.
     warnings: Vec<String>,
     /// The photo's edit state ([`crate::catalog::Catalog::edit_state`]), read
-    /// before its edit and History were: edited since (an unsaved Develop edit
-    /// saved before the read is written, say), it is prepared again.
+    /// before its edit and History were: the read saves `ready` only while
+    /// the photo's edit is still at this state.
     state: u64,
-    /// The edit and History the read saves, prepared from the photo's edit and
-    /// History at `state`: taken only while that is still the photo's.
-    ready: Option<crate::catalog::PreparedEdit>,
-    metadata: crate::camera_data::Metadata,
-    profiles: Vec<std::sync::Arc<crate::camera_profiles::CameraProfile>>,
-    defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
+    /// The edit and History the read saves, or why there is none (a History
+    /// this release can't read, say).
+    ready: Result<crate::catalog::PreparedEdit, String>,
 }
 
 /// What the read worker gives for one photo: what its files hold, the location
@@ -60,6 +53,9 @@ type PhotoRead = (
 
 /// The History step a read adds to each photo whose file has develop settings.
 const FROM_METADATA: &str = "From Metadata";
+
+/// Why a photo edited while its file was read is left as it was.
+const EDITED_DURING_READ: &str = "edited while its file was read; read it again";
 
 /// What a photo's edit was when the read started, to work out its settings from.
 struct Started {
@@ -132,16 +128,13 @@ fn convert(
         warnings,
         ..
     } = crate::edits::Start::Lightroom(packet.to_owned()).resolve(&metadata, &profiles)?;
-    // The edit saved, its History packed, here rather than while the read is
-    // written. A History this release can't read is left to that write.
+    // A History this release can't read is left as it is, and so the photo.
     let ready = (|| {
         let saved = match history {
             None => None,
-            Some(data) => match crate::catalog::decode_history(data, &converting.assets) {
-                crate::catalog::StoredHistory::Saved(h) => Some(*h),
-                crate::catalog::StoredHistory::None => None,
-                _ => return None,
-            },
+            Some(data) => crate::catalog::decode_history(data, &converting.assets)
+                .readable()
+                .map_err(|e| e.to_string())?,
         };
         let history = with_step(saved, &before.recipe, &after);
         crate::catalog::PreparedEdit::new(&crate::catalog::EditToSave {
@@ -152,18 +145,12 @@ fn convert(
             export: &before.export,
             history: crate::catalog::HistoryUpdate::Replace(&history),
         })
-        .ok()
+        .map_err(|e| format!("{e:#}"))
     })();
     Ok(Converted {
-        identity,
-        before,
-        after,
         warnings,
         state: *state,
         ready,
-        metadata,
-        profiles,
-        defaults: converting.defaults.clone(),
     })
 }
 
@@ -614,139 +601,79 @@ impl LibraryCore {
         let mut report = reread.report;
         let people = self.people_before();
         // Each photo whose file has develop settings gets them as a step of its
-        // History, "From Metadata", as Lightroom lists every read, changed or not.
+        // History, "From Metadata", as Lightroom lists every read, changed or
+        // not. A photo that can't get that step is left as it was, and listed.
         let mut converted = reread.converted;
         let catalog = self.session.catalog();
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .clamp(1, 8);
-        // Edits prepared while the files were read are saved as they are while
-        // the photo's edit and History are still what they were prepared from.
         let mut ready = Vec::new();
         // Each file's settings not rendered yet, by file.
         let mut not_rendered = Vec::new();
         // What each photo's edit must still be when its edit is written.
         let mut states = std::collections::HashMap::new();
+        let mut left = std::collections::HashSet::new();
+        // Each file left as it was, and why.
+        let mut skipped = Vec::new();
+        // The photos edited since the read started, shown as they are now.
+        let mut stale = Vec::new();
         for (id, path, _) in read.iter().filter(|(.., r)| r.develop.is_some()) {
-            let Some(Ok(c)) = converted.get_mut(id) else {
-                continue;
+            let why = match converted.remove(id) {
+                Some(Ok(c)) => match c.ready {
+                    Ok(edit) if catalog.edit_state(*id).ok() == Some(c.state) => {
+                        ready.push(edit);
+                        states.insert(*id, c.state);
+                        if !c.warnings.is_empty() {
+                            not_rendered.push((path.clone(), c.warnings));
+                        }
+                        continue;
+                    }
+                    Ok(_) => {
+                        stale.push(*id);
+                        EDITED_DURING_READ.to_owned()
+                    }
+                    Err(why) => why,
+                },
+                Some(Err(why)) => format!("its develop settings can't be used ({why})"),
+                None => "its edit couldn't be read".to_owned(),
             };
-            if c.ready.is_some() && catalog.edit_state(*id).ok() == Some(c.state) {
-                ready.extend(c.ready.take());
-                states.insert(*id, c.state);
-                if let Some(Ok(c)) = converted.remove(id)
-                    && !c.warnings.is_empty()
-                {
-                    not_rendered.push((path.clone(), c.warnings));
-                }
-            }
-        }
-        // The others are prepared here, from their edits as they are now: each
-        // state is read before the History and edit it is built from.
-        let developed: Vec<_> = read
-            .iter()
-            .filter(|(id, _, r)| r.develop.is_some() && converted.contains_key(id))
-            .collect();
-        let now: Vec<_> = developed
-            .iter()
-            .map(|(id, ..)| catalog.edit_state(*id).ok())
-            .collect();
-        let histories = catalog.load_histories(
-            &developed.iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
-            workers,
-        );
-        let steps: Vec<_> = developed
-            .into_iter()
-            .zip(histories)
-            .zip(now)
-            .filter_map(|(((id, path, _), history), state)| {
-                let c = converted.remove(id)?.ok()?;
-                let state = state?;
-                let before = if state == c.state {
-                    c.before
-                } else {
-                    let record = catalog.edit_record(*id).ok()?;
-                    crate::edits::Start::capture(&record, path, c.defaults.clone())
-                        .and_then(|start| start.resolve(&c.metadata, &c.profiles))
-                        .ok()?
-                };
-                // A History this release can't read is not replaced.
-                let saved = history.readable().ok()?;
-                states.insert(*id, state);
-                if !c.warnings.is_empty() {
-                    not_rendered.push((path.clone(), c.warnings));
-                }
-                let history = with_step(saved, &before.recipe, &c.after);
-                Some((
-                    *id,
-                    path.clone(),
-                    c.identity,
-                    c.after,
-                    before.export,
-                    history,
-                ))
-            })
-            .collect();
-        // A photo whose develop settings the read replaces without a step (its
-        // settings couldn't be worked out, or its History is a later release's)
-        // is written only while its edit is what it is now; one whose edit
-        // can't be read for that is left as it is.
-        let mut unchecked = std::collections::HashSet::new();
-        for (id, path, _) in read.iter().filter(|(.., r)| r.develop.is_some()) {
-            if states.contains_key(id) {
-                continue;
-            }
-            match catalog.edit_state(*id) {
-                Ok(state) => _ = states.insert(*id, state),
-                Err(e) => {
-                    report.unreadable.push((path.clone(), format!("{e:#}")));
-                    unchecked.insert(*id);
-                }
-            }
+            skipped.push((path.clone(), why));
+            left.insert(*id);
         }
         let read: Vec<_> = read
             .into_iter()
-            .filter(|(id, ..)| !unchecked.contains(id))
+            .filter(|(id, ..)| !left.contains(id))
             .collect();
         let locations: Vec<_> = locations
             .into_iter()
-            .filter(|(id, _)| !unchecked.contains(id))
-            .collect();
-        let edits: Vec<_> = steps
-            .iter()
-            .map(
-                |(id, path, identity, recipe, export, history)| crate::catalog::EditToSave {
-                    id: *id,
-                    original: path.into(),
-                    source: identity,
-                    recipe,
-                    export,
-                    history: crate::catalog::HistoryUpdate::Replace(history),
-                },
-            )
+            .filter(|(id, _)| !left.contains(id))
             .collect();
         let (written, changes) = self.session.apply_file_metadata_with_edits(
             &ids,
             &read,
             &locations,
             reread.deletions,
-            &edits,
             ready,
             &states,
         )?;
         report.unreadable.extend(written.unreadable);
-        report.changed.extend(written.changed);
+        skipped.extend(
+            written
+                .changed
+                .into_iter()
+                .map(|path| (path, EDITED_DURING_READ.to_owned())),
+        );
         // The files' face regions may have changed the names suggested for faces.
         self.people_names_changed(people);
         // Undo puts back what the write found, no more: a photo it left alone
         // keeps what was saved there in between.
         let (edits_before, edits_after): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
         let mut edited_ids: Vec<PhotoId> = edits_after.iter().map(|a| a.photo).collect();
-        // A photo left as it was because another window saved it is shown as
-        // saved there, in Develop too, though it is no part of this read's Undo.
+        // A photo left as it was because it was edited meanwhile, in another
+        // window say, is shown as saved there, in Develop too, though it is no
+        // part of this read's Undo.
+        edited_ids.extend(stale);
         edited_ids.extend(
             read.iter()
-                .filter(|(_, path, _)| report.changed.contains(path))
+                .filter(|(_, path, _)| skipped.iter().any(|(p, _)| p == path))
                 .map(|(id, ..)| *id),
         );
         if !edited_ids.is_empty() {
@@ -775,6 +702,25 @@ impl LibraryCore {
                 }
             }
         }
+        if !skipped.is_empty() {
+            problems.push(format!(
+                "{} left as they were",
+                plural(skipped.len(), "photo", "photos")
+            ));
+            for (path, why) in &skipped {
+                if !details.is_empty() {
+                    details.push('\n');
+                }
+                details.push_str(&format!("{}: {why}", path.display()));
+            }
+        }
+        // Each file the read left as it was is listed until the user has seen it.
+        self.reread_left_out = report
+            .unreadable
+            .iter()
+            .chain(&skipped)
+            .map(|(path, why)| format!("{}: {why}", path.display()))
+            .collect();
         if problems.is_empty() {
             self.messages.done_with_detail(summary.clone(), details);
         } else {

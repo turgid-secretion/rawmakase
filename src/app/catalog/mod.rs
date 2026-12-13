@@ -1251,6 +1251,36 @@ impl Editor {
         self.preview.clear_document();
         self.view.clear_document();
     }
+    /// The files the last Read Metadata from Files left as they were, and why,
+    /// until the user closes the list.
+    pub(in crate::app) fn read_metadata_left_out_window(&mut self, ctx: &egui::Context) {
+        let Some(crate::app::Modal::ReadMetadataLeftOut(lines)) = &self.modal else {
+            return;
+        };
+        let n = lines.len();
+        let title = if n == 1 {
+            "1 photo wasn't read".to_string()
+        } else {
+            format!("{n} photos weren't read")
+        };
+        let detail = format!(
+            "They are left as they were, with their edits and History.\n\n{}",
+            lines.join("\n")
+        );
+        if confirm_modal(
+            ctx,
+            "read-metadata-left-out",
+            &title,
+            &detail,
+            false,
+            &[("OK", ())],
+            (),
+        )
+        .is_some()
+        {
+            self.modal = None;
+        }
+    }
     /// Asks before Read Metadata from Files, as Lightroom does: it replaces
     /// the catalog's values, edits included, and a photo's Develop edit where
     /// its file has develop settings.
@@ -1281,7 +1311,21 @@ impl Editor {
             return;
         };
         self.modal = None;
-        if !read || !self.ready_for_catalog() {
+        if read {
+            self.read_metadata(&ids);
+        }
+    }
+    /// Read Metadata from Files of `ids`, once the open photo's unsaved edit is
+    /// saved: saved later, it would leave the photo out of the read as edited
+    /// meanwhile.
+    pub(in crate::app) fn read_metadata(&mut self, ids: &[PhotoId]) {
+        if !self.ready_for_catalog() {
+            return;
+        }
+        if !self.flush() {
+            self.core
+                .messages
+                .fail("Metadata not read: unsaved changes could not be saved first.");
             return;
         }
         let libraries = self.core.libraries.clone();
@@ -1290,7 +1334,7 @@ impl Editor {
             return;
         };
         library
-            .read_metadata_from_files(&ids, libraries, defaults)
+            .read_metadata_from_files(ids, libraries, defaults)
             .ok();
         self.core.messages.absorb(&mut library.messages);
     }

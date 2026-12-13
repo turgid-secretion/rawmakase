@@ -829,8 +829,10 @@ fn read_metadata_edits_serialize_with_concurrent_writer() -> Result<()> {
                 &[],
                 Merge::Overwrite,
                 None,
-                &edits,
-                Vec::new(),
+                edits
+                    .iter()
+                    .map(crate::catalog::PreparedEdit::new)
+                    .collect::<Result<_>>()?,
                 &states,
             )
         },

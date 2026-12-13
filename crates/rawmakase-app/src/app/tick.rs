@@ -807,7 +807,7 @@ mod tests {
 
         // Edited after the files are read, before what they hold is written:
         // a's History gains a step that leaves its settings as they were, b's
-        // settings change. The read's step goes on top of what each has then.
+        // settings change. Both are left as they are then, and listed.
         core.library.as_mut().unwrap().read_metadata_from_files(
             &[a, b],
             Default::default(),
@@ -870,18 +870,26 @@ mod tests {
             let _ = core.tick(HostState::visible_at(Instant::now()));
             std::thread::sleep(Duration::from_millis(5));
         }
-        let last_two = |core: &AppCore, id| steps(core, id).split_off(4);
-        assert_eq!(
-            last_two(&core, a),
-            [step("Same", 0.75), step("From Metadata", 1.25)]
+        assert_eq!(steps(&core, a).split_off(4), [step("Same", 0.75)]);
+        assert_eq!(exposure(&core, b, &paths[1]), -2.);
+        assert_eq!(steps(&core, b).len(), 4);
+        let edited = |path: &std::path::Path| {
+            format!(
+                "{}: edited while its file was read; read it again",
+                path.display()
+            )
+        };
+        let mut left_out = core.library.as_mut().unwrap().take_reread_left_out();
+        left_out.sort();
+        assert_eq!(left_out, [edited(&paths[0]), edited(&paths[1])]);
+        assert!(
+            core.messages.line().contains("2 photos left as they were"),
+            "{}",
+            core.messages.line()
         );
-        let b_steps = last_two(&core, b);
-        assert_eq!(b_steps[0].1, -2.);
-        assert_eq!(b_steps[1], step("From Metadata", 1.25));
 
-        // While a's file, unchanged since the last read, is read, another
-        // connection reads other settings into a's edit and History. The read
-        // works a's settings out again rather than take that read's.
+        // While a's file is read, another connection reads other settings
+        // into a's edit and History: a keeps that read's, b gets this one's.
         core.library.as_mut().unwrap().read_metadata_from_files(
             &[a, b],
             Default::default(),
@@ -927,10 +935,15 @@ mod tests {
             let _ = core.tick(HostState::visible_at(Instant::now()));
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(exposure(&core, a, &paths[0]), 1.25);
+        assert_eq!(exposure(&core, a, &paths[0]), 3.);
+        assert_eq!(steps(&core, a).last().unwrap(), &step("From Metadata", 3.));
         assert_eq!(
-            steps(&core, a).last().unwrap(),
+            steps(&core, b).last().unwrap(),
             &step("From Metadata", 1.25)
+        );
+        assert_eq!(
+            core.library.as_mut().unwrap().take_reread_left_out(),
+            [edited(&paths[0])]
         );
 
         // Settings the read can't render are reported, file by file.
@@ -1008,6 +1021,34 @@ mod tests {
             .load_edit(a, &paths[0])?
             .unwrap();
         assert_eq!(saved.export.max_edge, 1234);
+        assert_eq!(
+            core.library.as_mut().unwrap().take_reread_left_out(),
+            [edited(&paths[0])]
+        );
+
+        // A History this release can't read is left as it is, with its photo.
+        let catalog = core
+            .library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests();
+        catalog.db_for_tests().execute(
+            "UPDATE develop_history SET data=x'00' WHERE photo=?",
+            rusqlite::params![b.0],
+        )?;
+        let before = exposure(&core, b, &paths[1]);
+        read(&mut core)?;
+        assert_eq!(exposure(&core, b, &paths[1]), before);
+        let left_out = core.library.as_mut().unwrap().take_reread_left_out();
+        assert_eq!(left_out.len(), 1, "{left_out:?}");
+        assert!(
+            left_out[0].starts_with(&format!(
+                "{}: Its History can't be read",
+                paths[1].display()
+            )),
+            "{left_out:?}"
+        );
 
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())
@@ -1086,8 +1127,9 @@ mod tests {
                 .is_none()
         );
 
-        // Release activity: headless tick flushes the dirty -0.5 edit and
-        // commits the sidecar's +1.00 develop edit without deadlocking.
+        // Release activity: headless tick flushes the dirty -0.5 edit without
+        // deadlocking. The sidecar's settings can't be worked out for this
+        // synthetic RAW, so the photo is left with that edit, and listed.
         core.activity.finish_dialog();
         let deadline = Instant::now() + Duration::from_secs(10);
         while core.library.as_ref().unwrap().rereading() {
@@ -1097,27 +1139,38 @@ mod tests {
         }
         assert_eq!(
             core.library.as_mut().unwrap().take_reread_finished(),
-            Some(vec![first])
+            Some(Vec::new())
+        );
+        let record = core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .edit_record(first)?;
+        assert!(record.recipe.as_deref().is_some_and(|r| r.contains("-0.5")));
+        let left_out = core.library.as_mut().unwrap().take_reread_left_out();
+        assert_eq!(left_out.len(), 1, "{left_out:?}");
+        assert!(
+            left_out[0].starts_with(&format!(
+                "{}: its develop settings can't be used",
+                raw_path.display()
+            )),
+            "{left_out:?}"
         );
         assert!(
             core.library
-                .as_ref()
+                .as_mut()
                 .unwrap()
-                .session
-                .catalog()
-                .edit_record(first)?
-                .lightroom()
-                .is_some_and(|x| x.contains(r#"crs:Exposure2012="+1.00""#))
+                .take_reread_left_out()
+                .is_empty()
         );
-        // The flushed -0.5 edit was captured in `edits_before` of the undo command.
-        let done = core.library.as_mut().unwrap().take_descriptive_done();
-        assert_eq!(done.len(), 1);
-        assert_eq!(done[0].edits_before.len(), 1);
         assert!(
-            done[0].edits_before[0]
-                .recipe
-                .as_deref()
-                .is_some_and(|r| r.contains("-0.5"))
+            core.library
+                .as_mut()
+                .unwrap()
+                .take_descriptive_done()
+                .is_empty()
         );
 
         // If flushing a dirty Develop edit fails, headless tick aborts reread

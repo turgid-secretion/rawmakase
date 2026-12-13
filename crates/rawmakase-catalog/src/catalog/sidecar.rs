@@ -701,13 +701,12 @@ impl Catalog {
             locations,
             merge,
             deletions,
-            &[],
             Vec::new(),
             &Default::default(),
         )
         .map(|(report, _)| report)
     }
-    /// [`Self::apply_file_metadata`], saving `edits` in the same transaction:
+    /// [`Self::apply_file_metadata`], saving `ready` in the same transaction:
     /// each photo's develop settings as converted, with its History. A
     /// photo's edit is saved after what its files hold, and one that can't be
     /// saved leaves that photo as it was, reported as one whose values can't
@@ -715,80 +714,27 @@ impl Catalog {
     /// `states` is left as it was too, reported as changed. Also gives each
     /// photo's edit rows the write changed, before and after, as the write
     /// found and left them: what Undo puts back.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "a read's parts, written together"
-    )]
     pub fn apply_file_metadata_with_edits(
         &mut self,
         reads: &[(PhotoId, PathBuf, FileMetadata)],
         locations: &[(PhotoId, crate::metadata::Location)],
         merge: Merge,
         deletions: Option<i64>,
-        edits: &[super::EditToSave<'_>],
         ready: Vec<super::PreparedEdit>,
         states: &std::collections::HashMap<PhotoId, u64>,
     ) -> Result<(
         SidecarReport,
         Vec<(super::EditRowSnapshot, super::EditRowSnapshot)>,
     )> {
-        let mut report = SidecarReport::default();
-        // Files are checked and Histories encoded before the write lock, as a
-        // save does; a photo whose edit fails that is left as it was.
-        // Each edit is prepared on a thread of its own share: checking its file
-        // and encoding its History is most of what a read's save costs.
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .clamp(1, 8);
-        let shares: Vec<_> = std::thread::scope(|scope| {
-            let handles: Vec<_> = edits
-                .chunks(edits.len().div_ceil(workers).max(1))
-                .map(|share| {
-                    scope.spawn(move || {
-                        share
-                            .iter()
-                            .map(|edit| {
-                                (
-                                    edit,
-                                    super::edit_rows::prepare(&super::EditChange::Save(edit)),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            handles.into_iter().map(|h| h.join()).collect()
-        });
-        // Edits prepared ahead are taken as they are.
-        let mut prepared: std::collections::HashMap<_, _> = ready
+        let prepared: std::collections::HashMap<_, _> = ready
             .into_iter()
             .map(|r| (r.id(), r.into_change()))
             .collect();
-        for (edit, result) in shares
-            .into_iter()
-            .flat_map(|s| s.expect("edit preparation panicked"))
-        {
-            match result {
-                Ok(change) => {
-                    prepared.insert(edit.id, change);
-                }
-                Err(e) => {
-                    if let Some((_, path, _)) = reads.iter().find(|(id, ..)| *id == edit.id) {
-                        report.unreadable.push((path.clone(), format!("{e:#}")));
-                    }
-                }
-            }
-        }
-        let refused: std::collections::HashSet<PhotoId> = edits
-            .iter()
-            .map(|e| e.id)
-            .filter(|id| !prepared.contains_key(id))
-            .collect();
         let edited_at = rawmakase_model::time::now_text();
-        let (written, committed, changes) = self.db.write_immediate(|w| {
+        let (report, committed, changes) = self.db.write_immediate(|w| {
             let mut changes = Vec::new();
             let mut report = SidecarReport::default();
-            let mut left = refused.clone();
+            let mut left = std::collections::HashSet::new();
             let mut committed = Vec::new();
             let mut assets = std::collections::HashSet::new();
             let regions = match deletions {
@@ -797,9 +743,6 @@ impl Catalog {
             };
             let mut prepared = prepared;
             for (id, path, read) in reads {
-                if refused.contains(id) {
-                    continue;
-                }
                 let edit = prepared.remove(id);
                 // An edit worked out from a state the photo's edit has left since
                 // would overwrite what was saved in between.
@@ -852,7 +795,6 @@ impl Catalog {
             Ok((report, committed, changes))
         })?;
         committed.iter().for_each(|change| change.committed());
-        report.add(written);
         Ok((report, changes))
     }
 }

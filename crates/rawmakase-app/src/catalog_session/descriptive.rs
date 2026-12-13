@@ -216,27 +216,21 @@ impl CatalogSession {
             read,
             locations,
             deletions,
-            &[],
             Vec::new(),
             &Default::default(),
         )
         .map(|(report, _)| report)
     }
-    /// [`Self::apply_file_metadata`], saving `edits`, the photos' develop
+    /// [`Self::apply_file_metadata`], saving `ready`, the photos' develop
     /// settings as converted with their History, in the same transaction
     /// ([`crate::catalog::Catalog::apply_file_metadata_with_edits`]), and the
     /// edit rows it changed, before and after.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "a read's parts, written together"
-    )]
     pub(crate) fn apply_file_metadata_with_edits(
         &mut self,
         ids: &[PhotoId],
         read: &[(PhotoId, PathBuf, FileMetadata)],
         locations: &[(PhotoId, crate::metadata::Location)],
         deletions: i64,
-        edits: &[crate::catalog::EditToSave<'_>],
         ready: Vec<crate::catalog::PreparedEdit>,
         states: &std::collections::HashMap<PhotoId, u64>,
     ) -> Result<(
@@ -252,7 +246,6 @@ impl CatalogSession {
             locations,
             Merge::Overwrite,
             Some(deletions),
-            edits,
             ready,
             states,
         )?;

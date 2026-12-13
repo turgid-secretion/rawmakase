@@ -693,6 +693,10 @@ impl LibraryCore {
             .into_iter()
             .filter(|(id, ..)| !unchecked.contains(id))
             .collect();
+        let locations: Vec<_> = locations
+            .into_iter()
+            .filter(|(id, _)| !unchecked.contains(id))
+            .collect();
         let edits: Vec<_> = steps
             .iter()
             .map(

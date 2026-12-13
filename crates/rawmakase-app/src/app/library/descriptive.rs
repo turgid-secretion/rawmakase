@@ -37,6 +37,8 @@ struct Converted {
     /// None when the file's settings are those the photo's edit was last read
     /// from: they are then the last read's step, while it is the History's last.
     after: Option<crate::model::recipe::Recipe>,
+    /// The file's settings not rendered yet, when they were worked out.
+    warnings: Vec<String>,
     /// The photo's edit stamp ([`crate::catalog::Catalog::edit_stamp`]) when
     /// `before` was read: edited since (an unsaved Develop edit saved before the
     /// read is written, say), it is worked out again with what follows.
@@ -93,6 +95,11 @@ fn with_step(
     history.saved(&current)
 }
 
+/// Whether `packet` is not what the photo's edit `record` was last read from.
+fn unread(record: &crate::edits::EditRecord, packet: &str) -> bool {
+    record.recipe.is_none() || record.lightroom.as_deref() != Some(packet)
+}
+
 /// What the last read worked out, while its step is the History's last:
 /// settings unchanged in the file since are the same.
 fn last_read(saved: Option<&crate::catalog::SavedHistory>) -> Option<crate::model::recipe::Recipe> {
@@ -137,15 +144,14 @@ fn convert(
     } = started;
     let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
         .resolve(&metadata, &profiles)?;
-    let unchanged = record.recipe.is_some() && record.lightroom.as_deref() == Some(packet);
-    let after = if unchanged {
-        None
+    let mut warnings = Vec::new();
+    let after = if unread(record, packet) {
+        let resolved =
+            crate::edits::Start::Lightroom(packet.to_owned()).resolve(&metadata, &profiles)?;
+        warnings = resolved.warnings;
+        Some(resolved.recipe)
     } else {
-        Some(
-            crate::edits::Start::Lightroom(packet.to_owned())
-                .resolve(&metadata, &profiles)?
-                .recipe,
-        )
+        None
     };
     // The edit saved, its History packed, here rather than while the read is
     // written. A History this release can't read is left to that write.
@@ -161,10 +167,11 @@ fn convert(
         let after = match after.clone().or_else(|| last_read(saved.as_ref())) {
             Some(after) => after,
             None => {
-                crate::edits::Start::Lightroom(packet.to_owned())
+                let resolved = crate::edits::Start::Lightroom(packet.to_owned())
                     .resolve(&metadata, &profiles)
-                    .ok()?
-                    .recipe
+                    .ok()?;
+                warnings = resolved.warnings;
+                resolved.recipe
             }
         };
         let history = with_step(saved, &before.recipe, &after);
@@ -182,6 +189,7 @@ fn convert(
         identity,
         before,
         after,
+        warnings,
         stamp: *stamp,
         history: history.clone(),
         ready,
@@ -632,7 +640,9 @@ impl LibraryCore {
         // Edits prepared while the files were read are saved as they are while
         // the photo's edit and History are still what they were prepared from.
         let mut ready = Vec::new();
-        for (id, ..) in read.iter().filter(|(.., r)| r.develop.is_some()) {
+        // Each file's settings not rendered yet, by file.
+        let mut not_rendered = Vec::new();
+        for (id, path, _) in read.iter().filter(|(.., r)| r.develop.is_some()) {
             let Some(Ok(c)) = converted.get_mut(id) else {
                 continue;
             };
@@ -641,7 +651,11 @@ impl LibraryCore {
                 && catalog.history_data(*id).ok().as_ref() == Some(&c.history)
             {
                 ready.extend(c.ready.take());
-                converted.remove(id);
+                let c = converted.remove(id);
+                if let Some(Ok(c)) = c.filter(|c| c.as_ref().is_ok_and(|c| !c.warnings.is_empty()))
+                {
+                    not_rendered.push((path.clone(), c.warnings));
+                }
             }
         }
         // The others are worked out here.
@@ -659,19 +673,24 @@ impl LibraryCore {
             .filter_map(|((id, path, r), history)| {
                 let packet = r.develop.as_deref()?;
                 let c = converted.remove(id)?.ok()?;
-                let before = if catalog.edit_stamp(*id).ok()? == c.stamp {
-                    c.before.clone()
+                let (before, unread) = if catalog.edit_stamp(*id).ok()? == c.stamp {
+                    (c.before.clone(), c.after.is_some())
                 } else {
                     let record = catalog.edit_record(*id).ok()?;
-                    crate::edits::Start::capture(&record, path, c.defaults.clone())
+                    let before = crate::edits::Start::capture(&record, path, c.defaults.clone())
                         .and_then(|start| start.resolve(&c.metadata, &c.profiles))
-                        .ok()?
+                        .ok()?;
+                    (before, unread(&record, packet))
                 };
                 // A History this release can't read is not replaced.
                 let saved = history.readable().ok()?;
                 // Settings unchanged since the read whose step is still the
                 // photo's last are what that read worked out.
-                let after = c.after.clone().or_else(|| last_read(saved.as_ref()));
+                let after = match &c.after {
+                    Some(after) => Some(after.clone()),
+                    None if !unread => last_read(saved.as_ref()),
+                    None => None,
+                };
                 Some((*id, path, packet, c, before, saved, after))
             })
             .collect();
@@ -683,10 +702,12 @@ impl LibraryCore {
                 for part in rest.chunks_mut(chunk) {
                     scope.spawn(move || {
                         for (_, _, packet, c, _, _, after) in part.iter_mut().map(|p| &mut **p) {
-                            *after = crate::edits::Start::Lightroom((*packet).to_owned())
+                            if let Ok(r) = crate::edits::Start::Lightroom((*packet).to_owned())
                                 .resolve(&c.metadata, &c.profiles)
-                                .ok()
-                                .map(|r| r.recipe);
+                            {
+                                c.warnings = r.warnings;
+                                *after = Some(r.recipe);
+                            }
                         }
                     });
                 }
@@ -696,6 +717,9 @@ impl LibraryCore {
             .into_iter()
             .filter_map(|(id, path, _, c, before, saved, after)| {
                 let after = after?;
+                if !c.warnings.is_empty() {
+                    not_rendered.push((path.clone(), c.warnings));
+                }
                 let history = with_step(saved, &before.recipe, &after);
                 Some((id, path.clone(), c.identity, after, before.export, history))
             })
@@ -744,16 +768,29 @@ impl LibraryCore {
         let ratings_after = self.ratings_by_id(&wanted);
         let n = ids.len();
         let mut summary = format!("Read metadata from {}", plural(n, "file", "files"));
-        if let Some(problems) = report.summary() {
-            summary.push_str(" · ");
-            summary.push_str(&problems);
+        let mut problems: Vec<String> = report.summary().into_iter().collect();
+        let mut details = report.details();
+        if !not_rendered.is_empty() {
+            let k = not_rendered.len();
+            problems.push(format!(
+                "{} settings not rendered yet",
+                plural(k, "file has", "files have")
+            ));
+            for (path, warnings) in &not_rendered {
+                for w in warnings {
+                    if !details.is_empty() {
+                        details.push('\n');
+                    }
+                    details.push_str(&format!("{}: {w}", path.display()));
+                }
+            }
         }
-        if report.summary().is_some() {
-            self.messages
-                .warn_with_detail(summary.clone(), report.details());
+        if problems.is_empty() {
+            self.messages.done_with_detail(summary.clone(), details);
         } else {
-            self.messages
-                .done_with_detail(summary.clone(), report.details());
+            summary.push_str(" · ");
+            summary.push_str(&problems.join(" · "));
+            self.messages.warn_with_detail(summary.clone(), details);
         }
         self.ui_signals.fields_reload = true;
         if before != after || ratings_before != ratings_after || !edits_before.is_empty() {

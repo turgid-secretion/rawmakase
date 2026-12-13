@@ -614,7 +614,7 @@ mod tests {
 
     /// Read Metadata from Files gives every photo whose file has develop
     /// settings a "From Metadata" step in its History at once, opened or not,
-    /// after the steps it had, on every read, changed or not, as Lightroom
+    /// on top of the step it is at, on every read, changed or not, as Lightroom
     /// does. One Undo takes a read back, History included.
     #[test]
     fn every_read_adds_a_from_metadata_step_to_each_photo() -> anyhow::Result<()> {
@@ -877,6 +877,84 @@ mod tests {
         let b_steps = last_two(&core, b);
         assert_eq!(b_steps[0].1, -2.);
         assert_eq!(b_steps[1], step("From Metadata", 1.25));
+
+        // While a's file, unchanged since the last read, is read, another
+        // connection reads other settings into a's edit and History. The read
+        // works a's settings out again rather than take that read's.
+        core.library.as_mut().unwrap().read_metadata_from_files(
+            &[a, b],
+            Default::default(),
+            Default::default(),
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !core.library.as_mut().unwrap().poll_reread_batch() {
+            assert!(Instant::now() < deadline, "files were not read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let catalog = core
+            .library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests();
+        let other = crate::model::recipe::Recipe {
+            exposure: 3.,
+            ..Default::default()
+        };
+        let mut history = catalog.load_history(a).readable().unwrap().unwrap();
+        history.steps.push(crate::catalog::SavedStep {
+            name: "From Metadata".into(),
+            value: String::new(),
+            recipe: other.clone(),
+        });
+        history.applied = history.steps.len();
+        catalog.save_edit(
+            a,
+            &paths[0],
+            &crate::storage::Identity::read(&paths[0])?,
+            &other,
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Replace(&history),
+        )?;
+        catalog.db_for_tests().execute(
+            "UPDATE photos SET lightroom_develop=? WHERE id=?",
+            rusqlite::params![sidecar("+3.00"), a.0],
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while core.library.as_ref().unwrap().rereading() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            let _ = core.tick(HostState::visible_at(Instant::now()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(exposure(&core, a, &paths[0]), 1.25);
+        assert_eq!(
+            steps(&core, a).last().unwrap(),
+            &step("From Metadata", 1.25)
+        );
+
+        // Settings the read can't render are reported, file by file.
+        std::fs::write(
+            photos.join("a.xmp"),
+            sidecar("+1.25").replace(
+                "crs:Exposure2012",
+                r#"crs:WhiteBalance="Unsupported" crs:Exposure2012"#,
+            ),
+        )?;
+        read(&mut core)?;
+        let _ = core.tick(HostState::visible_at(Instant::now()));
+        let detail = core.messages.detail().unwrap_or_default().to_owned();
+        assert!(
+            core.messages
+                .line()
+                .contains("1 file has settings not rendered yet"),
+            "{}",
+            core.messages.line()
+        );
+        assert!(
+            detail.contains("a.xmp") || detail.contains("a.dng"),
+            "{detail}"
+        );
+        assert!(!detail.contains("b.dng"), "{detail}");
 
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())

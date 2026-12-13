@@ -1050,6 +1050,52 @@ mod tests {
             "{left_out:?}"
         );
 
+        // Undoing a read leaves a photo whose settings were saved since, and
+        // says so until dismissed.
+        std::fs::write(photos.join("a.xmp"), sidecar("+1.50"))?;
+        let _ = core.library.as_mut().unwrap().take_descriptive_done();
+        core.sync_undo_core();
+        read(&mut core)?;
+        assert_eq!(exposure(&core, a, &paths[0]), 1.5);
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .save_edit(
+                a,
+                &paths[0],
+                &crate::storage::Identity::read(&paths[0])?,
+                &crate::model::recipe::Recipe {
+                    exposure: 2.,
+                    ..Default::default()
+                },
+                &Default::default(),
+                crate::catalog::HistoryUpdate::Keep,
+            )?;
+        core.sync_undo_core();
+        // The editor applies a read's Undo (headless Undo hands it over).
+        let mut command = core.undo_log.pop_undo().unwrap();
+        assert!(matches!(
+            core.apply_core_command(&mut command, false),
+            crate::app::shell::undo_core::CoreUndoOutcome::AppliedRefreshEdits(_)
+        ));
+        assert_eq!(exposure(&core, a, &paths[0]), 2.);
+        assert!(
+            core.messages
+                .line()
+                .contains("Develop edits of 1 photo left as they are"),
+            "{}",
+            core.messages.line()
+        );
+        assert!(
+            core.messages
+                .detail()
+                .is_some_and(|d| d.contains(&paths[0].display().to_string())),
+            "{:?}",
+            core.messages.detail()
+        );
+
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())
     }

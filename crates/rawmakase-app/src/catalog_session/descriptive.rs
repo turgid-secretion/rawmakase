@@ -127,10 +127,11 @@ impl CatalogSession {
         ratings: &[(PhotoId, i32, i32, String)],
     ) -> Result<()> {
         self.restore_descriptive_with_edits(values, other, ratings, &[], &[])
+            .map(|_| ())
     }
     /// [`Self::restore_descriptive`], also restoring raw edit rows in the same
     /// transaction when Read Metadata from Files replaced develop settings,
-    /// while they are still `expected`.
+    /// while they are still `expected`. Returns the photos whose edits were left.
     pub(crate) fn restore_descriptive_with_edits(
         &mut self,
         values: &[MetadataSnapshot],
@@ -138,9 +139,10 @@ impl CatalogSession {
         ratings: &[(PhotoId, i32, i32, String)],
         edits: &[EditRowSnapshot],
         expected: &[EditRowSnapshot],
-    ) -> Result<()> {
+    ) -> Result<Vec<PhotoId>> {
         self.changed();
-        self.catalog
+        let left = self
+            .catalog
             .restore_metadata_with_edits(values, other, edits, expected)?;
         self.note_sidecar_dirty();
         if !ratings.is_empty() {
@@ -152,7 +154,8 @@ impl CatalogSession {
                 ids.push(edit.photo);
             }
         }
-        self.refresh_photos(&ids)
+        self.refresh_photos(&ids)?;
+        Ok(left)
     }
     /// Makes `edit` to the Keyword List; an error means nothing changed.
     /// Every photo that had a keyword the change touched is listed again.

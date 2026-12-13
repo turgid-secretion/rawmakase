@@ -1105,7 +1105,8 @@ fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
 }
 
 /// Undoing a read puts back the edit of a photo only while the photo still has
-/// the edit the read left: one saved elsewhere since keeps that edit.
+/// the settings the read left: one saved elsewhere since keeps that edit, and
+/// is returned. When they were saved, and History, don't count.
 #[test]
 fn undoing_a_read_keeps_an_edit_saved_since() -> Result<()> {
     let _cache = own_cache();
@@ -1159,11 +1160,35 @@ fn undoing_a_read_keeps_an_edit_saved_since() -> Result<()> {
         &export,
         HistoryUpdate::Keep,
     )?;
+    // The second is edited, the edit undone, and saved again: the read's
+    // settings, saved at another time, with a step to redo in its History.
+    let (second, second_file) = &f.photos[1];
+    let undone = crate::catalog::SavedHistory {
+        origin: recipe.clone(),
+        steps: vec![crate::catalog::SavedStep {
+            name: "Exposure".into(),
+            value: String::new(),
+            recipe: edit(&profile, 0.9),
+        }],
+        applied: 0,
+    };
+    cat.save_edit(
+        *second,
+        second_file,
+        &identities[1],
+        &recipe,
+        &export,
+        HistoryUpdate::Replace(&undone),
+    )?;
+    cat.db_for_tests().execute(
+        "UPDATE photos SET edited_at='2000-01-01T00:00:00Z' WHERE id=?",
+        [second.0],
+    )?;
     let (before, after): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
-    cat.restore_metadata_with_edits(&[], &[], &before, &after)?;
+    let left = cat.restore_metadata_with_edits(&[], &[], &before, &after)?;
+    assert_eq!(left, [*first]);
     assert_eq!(cat.load_edit(*first, file)?.unwrap().recipe.exposure, 2.5);
-    let (second, file) = &f.photos[1];
-    assert!(cat.load_edit(*second, file)?.is_none());
+    assert!(cat.load_edit(*second, second_file)?.is_none());
     Ok(())
 }
 

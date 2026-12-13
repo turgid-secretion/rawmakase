@@ -304,10 +304,12 @@ impl LibraryCore {
         ratings: &[Metadata],
     ) -> Result<()> {
         self.restore_descriptive_with_edits(values, other, ratings, &[], &[])
+            .map(|_| ())
     }
     /// [`Self::restore_descriptive`], also restoring raw edit rows when Read
     /// Metadata from Files replaced photos' develop settings, while they are
-    /// still `expected`, the change's other side.
+    /// still `expected`, the change's other side. Returns the photos whose
+    /// edits were left, as edited since.
     pub(crate) fn restore_descriptive_with_edits(
         &mut self,
         values: &[MetadataSnapshot],
@@ -315,7 +317,7 @@ impl LibraryCore {
         ratings: &[Metadata],
         edits: &[EditRowSnapshot],
         expected: &[EditRowSnapshot],
-    ) -> Result<()> {
+    ) -> Result<Vec<PhotoId>> {
         // A photo removed since (a virtual copy) is left out.
         let values: Vec<MetadataSnapshot> = values
             .iter()
@@ -333,7 +335,8 @@ impl LibraryCore {
             .filter(|e| self.photo(e.photo).is_some())
             .cloned()
             .collect();
-        self.session
+        let left = self
+            .session
             .restore_descriptive_with_edits(&values, other, &ratings, &edits, expected)?;
         if !edits.is_empty() {
             self.edits_changed(edits.iter().map(|e| e.photo));
@@ -341,7 +344,7 @@ impl LibraryCore {
         self.resort_by_capture_time();
         self.filter();
         self.ui_signals.fields_reload = true;
-        Ok(())
+        Ok(left)
     }
     /// Lightroom's Read Metadata from Files, for the masters among `ids`:
     /// the files are read in the background, then what they have replaces

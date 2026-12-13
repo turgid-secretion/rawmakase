@@ -367,6 +367,19 @@ pub struct EditRowSnapshot {
     pub develop_history: Option<Vec<u8>>,
 }
 
+impl EditRowSnapshot {
+    /// Whether `other` holds the same edit: everything but when it was saved
+    /// and its History.
+    pub(super) fn same_settings(&self, other: &Self) -> bool {
+        self.photo == other.photo
+            && self.recipe == other.recipe
+            && self.export_options == other.export_options
+            && self.identity == other.identity
+            && self.lightroom_develop == other.lightroom_develop
+            && self.local_edits == other.local_edits
+    }
+}
+
 /// Reads photo `id`'s raw edit columns (`photos`, `local_edits`,
 /// `develop_history`) without parsing them, so Undo and Redo can restore
 /// them verbatim.

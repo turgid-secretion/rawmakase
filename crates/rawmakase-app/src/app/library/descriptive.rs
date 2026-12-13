@@ -383,7 +383,7 @@ impl LibraryCore {
         }
         let deletions = self.session.catalog().face_data_deletions()?;
         // Each photo's edit now, for its History's step before the file's: one
-        // that can't be read has its file's settings worked out when it opens.
+        // that can't be read is left out of the read and listed.
         let catalog = self.session.catalog();
         let started: std::collections::HashMap<std::path::PathBuf, Started> = photos
             .iter()
@@ -609,7 +609,7 @@ impl LibraryCore {
             .into_iter()
             .filter(|(id, _)| self.photo(*id).is_some_and(|p| p.master.is_none()))
             .collect();
-        let mut report = reread.report;
+        let report = reread.report;
         let people = self.people_before();
         // Each photo whose file has develop settings gets them as a step of its
         // History, "From Metadata", as Lightroom lists every read, changed or
@@ -673,8 +673,8 @@ impl LibraryCore {
             })
             .map(|(id, ..)| *id)
             .collect();
-        skipped.extend(written.unreadable.iter().cloned());
-        report.unreadable.extend(written.unreadable);
+        // A photo the write rolled back is listed once, as left as it was.
+        skipped.extend(written.unreadable);
         skipped.extend(
             written
                 .changed

@@ -1199,6 +1199,30 @@ mod tests {
             [rating(library, a), rating(library, b), rating(library, c)],
             [5, 0, 0]
         );
+
+        // A photo whose write is refused is rolled back, and listed once.
+        library
+            .session
+            .catalog_mut_for_tests()
+            .db_for_tests()
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER refuse BEFORE UPDATE OF rating ON photos WHEN NEW.id = {}
+                 BEGIN SELECT RAISE(ABORT, 'refused here'); END;",
+                b.0
+            ))?;
+        std::fs::write(photos.join("b.xmp"), sidecar(r#"xmp:Rating="1""#, ""))?;
+        library.read_metadata_from_files(&[b], Default::default(), Default::default())?;
+        while library.reread.is_some() {
+            library.poll_reread();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(rating(library, b), 0);
+        let detail = library.messages.detail().unwrap_or_default().to_owned();
+        assert_eq!(detail.matches("refused here").count(), 1, "{detail}");
+        let (left, partial) = library.take_reread_left_out();
+        assert!(partial.is_empty());
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].contains("refused here"), "{left:?}");
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())
     }

@@ -188,6 +188,8 @@ pub struct Reread {
     /// ([`crate::catalog::Catalog::face_data_deletions`]): deleted since, the files'
     /// face regions are left out.
     deletions: i64,
+    /// The photos whose files' reads have arrived.
+    arrived: std::collections::HashSet<PhotoId>,
     /// All background file reads have arrived and are waiting to commit.
     done: bool,
     /// Frames drawn since `done`: the status line says the read is being
@@ -455,6 +457,7 @@ impl LibraryCore {
             place: self.place(),
             generation: self.session.generation(),
             deletions,
+            arrived: Default::default(),
             done: false,
             shown: 0,
         });
@@ -495,6 +498,7 @@ impl LibraryCore {
         if !reread.done {
             let (batch, done) = reread.reader.poll();
             for (id, ((read, report), location, converted)) in batch {
+                reread.arrived.insert(id);
                 if let Some(location) = location {
                     reread.locations.push((id, location));
                 }
@@ -510,6 +514,15 @@ impl LibraryCore {
                 }
             }
             if done {
+                // A photo whose read stopped unexpectedly is left as it was.
+                for (id, path) in &reread.paths {
+                    if !reread.arrived.contains(id) {
+                        reread
+                            .report
+                            .unreadable
+                            .push((path.clone(), "Its read stopped unexpectedly".into()));
+                    }
+                }
                 reread.done = true;
             }
         }

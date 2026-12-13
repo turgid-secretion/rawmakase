@@ -48,7 +48,7 @@ impl<T: Send + 'static> Reader<T> {
     }
     /// [`Self::start`], reading each batch's photos on up to `workers` threads,
     /// for a `read` that is mostly work of its own rather than the disk's. The
-    /// photos still arrive in order.
+    /// photos still arrive in order; one whose read panicked never does.
     pub(crate) fn start_parallel(
         photos: Vec<(PhotoId, PathBuf)>,
         wake: Wake,
@@ -74,8 +74,13 @@ impl<T: Send + 'static> Reader<T> {
                                 let Some((_, path)) = batch.get(i) else {
                                     break;
                                 };
-                                let value = read(path);
-                                *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
+                                // A read that panics loses its own photo, not
+                                // its batch's.
+                                let value =
+                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        read(path)
+                                    }));
+                                *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = value.ok();
                             }
                         });
                     }
@@ -110,5 +115,36 @@ impl<T: Send + 'static> Reader<T> {
 impl<T> Drop for Reader<T> {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file whose read panics is the only one missing: the others of its
+    /// batch, and the batches after it, still arrive.
+    #[test]
+    fn a_read_that_panics_loses_only_its_own_photo() {
+        let photos: Vec<_> = (0..70)
+            .map(|n| (PhotoId(n), PathBuf::from(format!("{n}.nef"))))
+            .collect();
+        let reader = Reader::start_parallel(photos, Arc::new(|| {}), 4, |path| {
+            assert_ne!(path, Path::new("5.nef"), "unreadable");
+            path.to_path_buf()
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut got = Vec::new();
+        loop {
+            let (batch, done) = reader.poll();
+            got.extend(batch.into_iter().map(|(id, _)| id.0));
+            if done {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "reading did not end");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let expected: Vec<i64> = (0..70).filter(|n| *n != 5).collect();
+        assert_eq!(got, expected);
     }
 }

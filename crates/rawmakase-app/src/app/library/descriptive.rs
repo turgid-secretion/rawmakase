@@ -590,7 +590,6 @@ impl LibraryCore {
         let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let before = self.session.catalog().metadata_snapshot(&ids)?;
         let ratings_before = self.ratings_by_id(&wanted);
-        let all_edits_before = self.session.catalog().edit_row_snapshots(&ids)?;
         // A location the catalog has, or that was removed, stays.
         let locations: Vec<_> = reread
             .locations
@@ -673,6 +672,16 @@ impl LibraryCore {
                 ))
             })
             .collect();
+        // A photo whose develop settings the read replaces without a step (its
+        // settings couldn't be worked out, or its History is a later release's)
+        // is written only while its edit is what it is now.
+        for (id, ..) in read.iter().filter(|(.., r)| r.develop.is_some()) {
+            if !states.contains_key(id)
+                && let Ok(state) = catalog.edit_state(*id)
+            {
+                states.insert(*id, state);
+            }
+        }
         let edits: Vec<_> = steps
             .iter()
             .map(
@@ -686,7 +695,7 @@ impl LibraryCore {
                 },
             )
             .collect();
-        let written = self.session.apply_file_metadata_with_edits(
+        let (written, changes) = self.session.apply_file_metadata_with_edits(
             &ids,
             &read,
             &locations,
@@ -699,17 +708,10 @@ impl LibraryCore {
         report.changed.extend(written.changed);
         // The files' face regions may have changed the names suggested for faces.
         self.people_names_changed(people);
-        let all_edits_after = self.session.catalog().edit_row_snapshots(&ids)?;
-        let mut edits_before = Vec::new();
-        let mut edits_after = Vec::new();
-        let mut edited_ids = Vec::new();
-        for (b, a) in all_edits_before.into_iter().zip(all_edits_after) {
-            if b != a {
-                edited_ids.push(a.photo);
-                edits_before.push(b);
-                edits_after.push(a);
-            }
-        }
+        // Undo puts back what the write found, no more: a photo it left alone
+        // keeps what was saved there in between.
+        let (edits_before, edits_after): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+        let edited_ids: Vec<PhotoId> = edits_after.iter().map(|a| a.photo).collect();
         if !edited_ids.is_empty() {
             self.edits_changed(edited_ids.iter().copied());
         }

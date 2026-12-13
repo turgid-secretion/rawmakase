@@ -705,13 +705,16 @@ impl Catalog {
             Vec::new(),
             &Default::default(),
         )
+        .map(|(report, _)| report)
     }
     /// [`Self::apply_file_metadata`], saving `edits` in the same transaction:
     /// each photo's develop settings as converted, with its History. A
     /// photo's edit is saved after what its files hold, and one that can't be
     /// saved leaves that photo as it was, reported as one whose values can't
     /// be written. A photo whose [`Self::edit_state`] is no longer its value in
-    /// `states` is left as it was too, reported as changed.
+    /// `states` is left as it was too, reported as changed. Also gives each
+    /// photo's edit rows the write changed, before and after, as the write
+    /// found and left them: what Undo puts back.
     #[allow(
         clippy::too_many_arguments,
         reason = "a read's parts, written together"
@@ -725,7 +728,10 @@ impl Catalog {
         edits: &[super::EditToSave<'_>],
         ready: Vec<super::PreparedEdit>,
         states: &std::collections::HashMap<PhotoId, u64>,
-    ) -> Result<SidecarReport> {
+    ) -> Result<(
+        SidecarReport,
+        Vec<(super::EditRowSnapshot, super::EditRowSnapshot)>,
+    )> {
         let mut report = SidecarReport::default();
         // Files are checked and Histories encoded before the write lock, as a
         // save does; a photo whose edit fails that is left as it was.
@@ -779,7 +785,8 @@ impl Catalog {
             .filter(|id| !prepared.contains_key(id))
             .collect();
         let edited_at = rawmakase_model::time::now_text();
-        let (written, committed) = self.db.write(|w| {
+        let (written, committed, changes) = self.db.write(|w| {
+            let mut changes = Vec::new();
             let mut report = SidecarReport::default();
             let mut left = refused.clone();
             let mut committed = Vec::new();
@@ -796,10 +803,9 @@ impl Catalog {
                 let edit = prepared.remove(id);
                 // An edit worked out from a state the photo's edit has left since
                 // would overwrite what was saved in between.
-                if edit.is_some()
-                    && states
-                        .get(id)
-                        .is_some_and(|s| super::edits::edit_state(&*w, *id).ok() != Some(*s))
+                if states
+                    .get(id)
+                    .is_some_and(|s| super::edits::edit_state(&*w, *id).ok() != Some(*s))
                 {
                     report.changed.push(path.clone());
                     left.insert(*id);
@@ -808,16 +814,30 @@ impl Catalog {
                 // What a photo rolled back had stored is stored again by the next.
                 let own = edit.as_ref().map(|e| e.asset_ids()).unwrap_or_default();
                 // One photo that can't be written leaves the others saved.
+                let touches = edit.is_some() || read.develop.is_some();
                 let applied = w.savepoint(|w| {
+                    let before = touches
+                        .then(|| super::edit_rows::snapshot_edit_rows(&*w, *id))
+                        .transpose()?;
                     let checked = edit.map(|e| e.check_stored(w)).transpose()?;
                     apply(w, *id, read, merge, regions)?;
                     if let Some(checked) = &checked {
                         super::edit_rows::write_edit_sharing(w, checked, &edited_at, &mut assets)?;
                     }
-                    Ok(checked)
+                    let rows = match before {
+                        Some(before) => {
+                            let after = super::edit_rows::snapshot_edit_rows(&*w, *id)?;
+                            (before != after).then_some((before, after))
+                        }
+                        None => None,
+                    };
+                    Ok((checked, rows))
                 });
                 match applied {
-                    Ok(checked) => committed.extend(checked),
+                    Ok((checked, rows)) => {
+                        committed.extend(checked);
+                        changes.extend(rows);
+                    }
                     Err(e) => {
                         own.iter().for_each(|id| _ = assets.remove(id));
                         report.unreadable.push((path.clone(), format!("{e:#}")));
@@ -829,11 +849,11 @@ impl Catalog {
             for (id, location) in locations.iter().filter(|(id, _)| !left.contains(id)) {
                 super::descriptive::fill_location(w, *id, location)?;
             }
-            Ok((report, committed))
+            Ok((report, committed, changes))
         })?;
         committed.iter().for_each(|change| change.committed());
         report.add(written);
-        Ok(report)
+        Ok((report, changes))
     }
 }
 

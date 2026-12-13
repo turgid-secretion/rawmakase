@@ -999,7 +999,7 @@ fn a_read_rolled_back_for_one_photo_stores_its_profile_for_the_next() -> Result<
          BEGIN SELECT RAISE(ABORT, 'refused'); END;",
         f.photos[0].0.0
     ))?;
-    let report = cat.apply_file_metadata_with_edits(
+    let (report, _) = cat.apply_file_metadata_with_edits(
         &reads,
         &[],
         Merge::Overwrite,
@@ -1022,12 +1022,14 @@ fn a_read_rolled_back_for_one_photo_stores_its_profile_for_the_next() -> Result<
     Ok(())
 }
 
-/// A read whose edit for a photo was prepared from a state the photo has left
-/// since leaves that photo as it is, and says so.
+/// A read that finds a photo's edit no longer in the state its edit was
+/// prepared from, or the state a read replacing its develop settings without
+/// an edit started from, leaves that photo as it is, and says so. What it
+/// lists for Undo is what it changed.
 #[test]
 fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
     let _cache = own_cache();
-    let mut f = Earlier::new(6, 2)?;
+    let mut f = Earlier::new(6, 3)?;
     let mut cat = f.open()?;
     let profile = large_profile(0.44);
     let recipe = edit(&profile, 0.3);
@@ -1037,8 +1039,9 @@ fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
         .iter()
         .map(|(_, file)| crate::storage::Identity::read(file))
         .collect::<Result<Vec<_>, _>>()?;
-    let edits: Vec<EditToSave> = f
-        .photos
+    // The third photo's settings are replaced without an edit, as when they
+    // can't be worked out.
+    let edits: Vec<EditToSave> = f.photos[..2]
         .iter()
         .zip(&identities)
         .map(|((id, file), identity)| EditToSave {
@@ -1050,19 +1053,27 @@ fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
             history: HistoryUpdate::Keep,
         })
         .collect();
+    let develop = FileMetadata {
+        develop: Some(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.50"/></rdf:RDF></x:xmpmeta>"#
+                .into(),
+        ),
+        ..FileMetadata::default()
+    };
     let reads: Vec<_> = f
         .photos
         .iter()
-        .map(|(id, file)| (*id, file.clone(), FileMetadata::default()))
+        .map(|(id, file)| (*id, file.clone(), develop.clone()))
         .collect();
-    let (first, second) = (f.photos[0].0, f.photos[1].0);
+    let [first, second, third] = [f.photos[0].0, f.photos[1].0, f.photos[2].0];
     let states: std::collections::HashMap<_, _> = [
         (first, cat.edit_state(first)?.wrapping_add(1)),
         (second, cat.edit_state(second)?),
+        (third, cat.edit_state(third)?.wrapping_add(1)),
     ]
     .into();
-    let before = cat.edit_row_snapshots(&[first])?;
-    let report = cat.apply_file_metadata_with_edits(
+    let before = cat.edit_row_snapshots(&[first, second, third])?;
+    let (report, changes) = cat.apply_file_metadata_with_edits(
         &reads,
         &[],
         Merge::Overwrite,
@@ -1071,8 +1082,13 @@ fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
         Vec::new(),
         &states,
     )?;
-    assert_eq!(report.changed, [f.photos[0].1.clone()]);
-    assert_eq!(cat.edit_row_snapshots(&[first])?, before);
+    assert_eq!(
+        report.changed,
+        [f.photos[0].1.clone(), f.photos[2].1.clone()]
+    );
+    let after = cat.edit_row_snapshots(&[first, second, third])?;
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[2], before[2]);
     assert_eq!(
         cat.load_edit(second, &f.photos[1].1)?
             .unwrap()
@@ -1080,6 +1096,7 @@ fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
             .exposure,
         0.3
     );
+    assert_eq!(changes, [(before[1].clone(), after[1].clone())]);
     Ok(())
 }
 

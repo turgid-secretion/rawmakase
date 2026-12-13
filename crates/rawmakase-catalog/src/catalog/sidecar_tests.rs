@@ -1185,7 +1185,7 @@ fn read_metadata_writes_converted_edits_with_the_read() -> Result<()> {
             history: HistoryUpdate::Replace(&with_step),
         },
     ];
-    let report = cat.apply_file_metadata_with_edits(
+    let (report, _) = cat.apply_file_metadata_with_edits(
         &reads,
         &[],
         Merge::Overwrite,

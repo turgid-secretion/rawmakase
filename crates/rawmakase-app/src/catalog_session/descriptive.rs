@@ -218,10 +218,12 @@ impl CatalogSession {
             Vec::new(),
             &Default::default(),
         )
+        .map(|(report, _)| report)
     }
     /// [`Self::apply_file_metadata`], saving `edits`, the photos' develop
     /// settings as converted with their History, in the same transaction
-    /// ([`crate::catalog::Catalog::apply_file_metadata_with_edits`]).
+    /// ([`crate::catalog::Catalog::apply_file_metadata_with_edits`]), and the
+    /// edit rows it changed, before and after.
     #[allow(
         clippy::too_many_arguments,
         reason = "a read's parts, written together"
@@ -235,7 +237,13 @@ impl CatalogSession {
         edits: &[crate::catalog::EditToSave<'_>],
         ready: Vec<crate::catalog::PreparedEdit>,
         states: &std::collections::HashMap<PhotoId, u64>,
-    ) -> Result<SidecarReport> {
+    ) -> Result<(
+        SidecarReport,
+        Vec<(
+            crate::catalog::EditRowSnapshot,
+            crate::catalog::EditRowSnapshot,
+        )>,
+    )> {
         self.changed();
         let written = self.catalog.apply_file_metadata_with_edits(
             read,

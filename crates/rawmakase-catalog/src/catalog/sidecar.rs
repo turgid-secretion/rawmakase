@@ -765,7 +765,7 @@ impl Catalog {
                 }
                 let edit = prepared.remove(id);
                 // What a photo rolled back had stored is stored again by the next.
-                let stored = assets.clone();
+                let own = edit.as_ref().map(|e| e.asset_ids()).unwrap_or_default();
                 // One photo that can't be written leaves the others saved.
                 let applied = w.savepoint(|w| {
                     let checked = edit.map(|e| e.check_stored(w)).transpose()?;
@@ -778,7 +778,7 @@ impl Catalog {
                 match applied {
                     Ok(checked) => committed.extend(checked),
                     Err(e) => {
-                        assets = stored;
+                        own.iter().for_each(|id| _ = assets.remove(id));
                         report.unreadable.push((path.clone(), format!("{e:#}")));
                         left.insert(*id);
                     }

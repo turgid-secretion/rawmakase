@@ -54,6 +54,13 @@ impl PreparedChange {
     pub(super) fn id(&self) -> PhotoId {
         self.id
     }
+    /// The ids of the profiles and calibrations the edit stores.
+    pub(super) fn asset_ids(&self) -> Vec<String> {
+        self.save
+            .iter()
+            .flat_map(|s| s.recipe_assets.iter().map(|a| a.id.clone()))
+            .collect()
+    }
     /// Verifies inside `w`'s transaction that any existing saved edit for this
     /// photo was saved for the same photo and can be read by this release,
     /// resolving stored profile and calibration references through `w`.

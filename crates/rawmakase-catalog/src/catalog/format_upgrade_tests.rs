@@ -961,6 +961,66 @@ fn photos_saved_together_share_one_repaired_profile() -> Result<()> {
     Ok(())
 }
 
+/// A read whose edit for one photo is rolled back after storing a profile still
+/// stores it for the next photo that names it.
+#[test]
+fn a_read_rolled_back_for_one_photo_stores_its_profile_for_the_next() -> Result<()> {
+    let _cache = own_cache();
+    let mut f = Earlier::new(6, 2)?;
+    let mut cat = f.open()?;
+    let profile = large_profile(0.33);
+    let recipe = edit(&profile, 0.2);
+    let export = ExportOptions::default();
+    let identities = f
+        .photos
+        .iter()
+        .map(|(_, file)| crate::storage::Identity::read(file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let edits: Vec<EditToSave> = f
+        .photos
+        .iter()
+        .zip(&identities)
+        .map(|((id, file), identity)| EditToSave {
+            id: *id,
+            original: file.into(),
+            source: identity,
+            recipe: &recipe,
+            export: &export,
+            history: HistoryUpdate::Keep,
+        })
+        .collect();
+    let reads: Vec<_> = f
+        .photos
+        .iter()
+        .map(|(id, file)| (*id, file.clone(), FileMetadata::default()))
+        .collect();
+    cat.db_for_tests().execute_batch(&format!(
+        "CREATE TEMP TRIGGER refuse BEFORE UPDATE OF recipe ON photos WHEN NEW.id = {}
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        f.photos[0].0.0
+    ))?;
+    let report = cat.apply_file_metadata_with_edits(
+        &reads,
+        &[],
+        Merge::Overwrite,
+        None,
+        &edits,
+        Vec::new(),
+    )?;
+    assert_eq!(report.unreadable.len(), 1);
+    recipe_assets::clear_cache();
+    let (second, file) = &f.photos[1];
+    assert_eq!(
+        cat.load_edit(*second, file)?
+            .unwrap()
+            .recipe
+            .profile
+            .as_deref(),
+        Some(profile.as_ref())
+    );
+    Ok(())
+}
+
 /// A profile removed from disk after its edit was saved: the edit reads back with
 /// it from the catalog, with nothing cached.
 #[test]

@@ -7275,7 +7275,7 @@ fn read_metadata_from_files_leaves_a_photo_it_cannot_convert() -> Result<()> {
     assert!(!library.photo(id).unwrap().has_lightroom_edits);
     assert!(!library.session.catalog().has_edit(id)?);
     assert!(library.take_descriptive_done().is_empty());
-    let left_out = library.take_reread_left_out();
+    let left_out = library.take_reread_left_out().0;
     assert_eq!(left_out.len(), 1, "{left_out:?}");
     assert!(
         left_out[0].starts_with(&format!(

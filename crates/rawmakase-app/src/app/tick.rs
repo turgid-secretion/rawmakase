@@ -879,7 +879,7 @@ mod tests {
                 path.display()
             )
         };
-        let mut left_out = core.library.as_mut().unwrap().take_reread_left_out();
+        let mut left_out = core.library.as_mut().unwrap().take_reread_left_out().0;
         left_out.sort();
         assert_eq!(left_out, [edited(&paths[0]), edited(&paths[1])]);
         assert!(
@@ -942,7 +942,7 @@ mod tests {
             &step("From Metadata", 1.25)
         );
         assert_eq!(
-            core.library.as_mut().unwrap().take_reread_left_out(),
+            core.library.as_mut().unwrap().take_reread_left_out().0,
             [edited(&paths[0])]
         );
 
@@ -1022,7 +1022,7 @@ mod tests {
             .unwrap();
         assert_eq!(saved.export.max_edge, 1234);
         assert_eq!(
-            core.library.as_mut().unwrap().take_reread_left_out(),
+            core.library.as_mut().unwrap().take_reread_left_out().0,
             [edited(&paths[0])]
         );
 
@@ -1040,7 +1040,7 @@ mod tests {
         let before = exposure(&core, b, &paths[1]);
         read(&mut core)?;
         assert_eq!(exposure(&core, b, &paths[1]), before);
-        let left_out = core.library.as_mut().unwrap().take_reread_left_out();
+        let left_out = core.library.as_mut().unwrap().take_reread_left_out().0;
         assert_eq!(left_out.len(), 1, "{left_out:?}");
         assert!(
             left_out[0].starts_with(&format!(
@@ -1096,6 +1096,109 @@ mod tests {
             core.messages.detail()
         );
 
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
+    /// A read's Undo leaves a photo the read skipped, its rating too: rated in
+    /// another window while its file was read, it keeps that rating. A photo
+    /// read in part is listed as such, not as left.
+    #[test]
+    fn a_reads_undo_leaves_the_photos_it_skipped() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        for name in ["a.ARW", "b.ARW", "c.ARW"] {
+            std::fs::write(photos.join(name), b"synthetic raw")?;
+        }
+        let catalog_path = dir.path().join("skipped.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        let (mut core, _) = headless_core(Instant::now());
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let library = core.library.as_mut().unwrap();
+        let id = |library: &crate::LibraryCore, name: &str| {
+            library
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path.ends_with(name))
+                .unwrap()
+                .id
+        };
+        let [a, b, c] = [
+            id(library, "a.ARW"),
+            id(library, "b.ARW"),
+            id(library, "c.ARW"),
+        ];
+        let sidecar = |attrs: &str, body: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                        xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" {attrs}>{body}</rdf:Description>
+                </rdf:RDF>
+            </x:xmpmeta>"#
+            )
+        };
+        // a's settings can't be worked out for this synthetic RAW: it is left.
+        std::fs::write(
+            photos.join("a.xmp"),
+            sidecar(
+                r#"xmp:Rating="3" crs:HasSettings="True" crs:Exposure2012="+1.00""#,
+                "",
+            ),
+        )?;
+        std::fs::write(photos.join("b.xmp"), sidecar(r#"xmp:Rating="2""#, ""))?;
+        // c's develop settings can't be read, its rating can: read in part.
+        std::fs::write(
+            photos.join("c.xmp"),
+            sidecar(
+                r#"xmp:Rating="4" crs:HasSettings="True""#,
+                "<crs:ToneCurvePV2012><rdf:Seq><rdf:li>not,a,point</rdf:li></rdf:Seq></crs:ToneCurvePV2012>",
+            ),
+        )?;
+        let rating = |library: &crate::LibraryCore, id: crate::catalog::PhotoId| {
+            library.photo(id).unwrap().rating
+        };
+        library.read_metadata_from_files(&[a, b, c], Default::default(), Default::default())?;
+        while !library.poll_reread_batch() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Another window rates a while its file is read.
+        library
+            .session
+            .catalog_mut_for_tests()
+            .db_for_tests()
+            .execute("UPDATE photos SET rating=5 WHERE id=?", [a.0])?;
+        while library.reread.is_some() {
+            library.poll_reread();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            [rating(library, a), rating(library, b), rating(library, c)],
+            [5, 2, 4]
+        );
+        let (left, partial) = library.take_reread_left_out();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].starts_with(&photos.join("a.ARW").display().to_string()));
+        assert_eq!(partial.len(), 1, "{partial:?}");
+        assert!(partial[0].starts_with(&photos.join("c.ARW").display().to_string()));
+
+        let done = library.take_descriptive_done();
+        assert_eq!(done.len(), 1);
+        library.restore_descriptive_with_edits(
+            &done[0].before,
+            &done[0].after,
+            &done[0].ratings_before,
+            &done[0].edits_before,
+            &done[0].edits_after,
+        )?;
+        assert_eq!(
+            [rating(library, a), rating(library, b), rating(library, c)],
+            [5, 0, 0]
+        );
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())
     }
@@ -1195,7 +1298,7 @@ mod tests {
             .catalog()
             .edit_record(first)?;
         assert!(record.recipe.as_deref().is_some_and(|r| r.contains("-0.5")));
-        let left_out = core.library.as_mut().unwrap().take_reread_left_out();
+        let left_out = core.library.as_mut().unwrap().take_reread_left_out().0;
         assert_eq!(left_out.len(), 1, "{left_out:?}");
         assert!(
             left_out[0].starts_with(&format!(
@@ -1204,13 +1307,7 @@ mod tests {
             )),
             "{left_out:?}"
         );
-        assert!(
-            core.library
-                .as_mut()
-                .unwrap()
-                .take_reread_left_out()
-                .is_empty()
-        );
+        assert!(core.library.as_mut().unwrap().take_reread_left_out() == Default::default());
         assert!(
             core.library
                 .as_mut()

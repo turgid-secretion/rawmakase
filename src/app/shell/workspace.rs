@@ -794,9 +794,9 @@ impl Editor {
         if self.modal.is_none()
             && let Some(library) = &mut self.core.library
         {
-            let left_out = library.take_reread_left_out();
-            if !left_out.is_empty() {
-                self.modal = Some(crate::app::Modal::ReadMetadataLeftOut(left_out));
+            let (left, partial) = library.take_reread_left_out();
+            if !left.is_empty() || !partial.is_empty() {
+                self.modal = Some(crate::app::Modal::ReadMetadataLeftOut(left, partial));
             }
         }
         self.remove_copy_window(&ctx);

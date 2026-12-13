@@ -177,6 +177,8 @@ pub struct Reread {
     deletions: i64,
     /// The photos whose files' reads have arrived.
     arrived: std::collections::HashSet<PhotoId>,
+    /// What couldn't be read for each photo: the file and why.
+    problems: Vec<(PhotoId, std::path::PathBuf, String)>,
     /// All background file reads have arrived and are waiting to commit.
     done: bool,
     /// Frames drawn since `done`: the status line says the read is being
@@ -450,6 +452,7 @@ impl LibraryCore {
             generation: self.session.generation(),
             deletions,
             arrived: Default::default(),
+            problems: Vec::new(),
             done: false,
             shown: 0,
         });
@@ -497,6 +500,9 @@ impl LibraryCore {
                 if let Some(converted) = converted {
                     reread.converted.insert(id, converted);
                 }
+                for (path, why) in &report.unreadable {
+                    reread.problems.push((id, path.clone(), why.clone()));
+                }
                 reread.report.unreadable.extend(report.unreadable);
                 reread.report.ignored.extend(report.ignored);
                 if let Some(read) = read
@@ -509,10 +515,9 @@ impl LibraryCore {
                 // A photo whose read stopped unexpectedly is left as it was.
                 for (id, path) in &reread.paths {
                     if !reread.arrived.contains(id) {
-                        reread
-                            .report
-                            .unreadable
-                            .push((path.clone(), "Its read stopped unexpectedly".into()));
+                        let why = "Its read stopped unexpectedly".to_owned();
+                        reread.problems.push((*id, path.clone(), why.clone()));
+                        reread.report.unreadable.push((path.clone(), why));
                     }
                 }
                 reread.done = true;
@@ -586,6 +591,9 @@ impl LibraryCore {
             .into_iter()
             .filter(|(id, ..)| self.photo(*id).is_some_and(|p| p.master.is_none()))
             .collect();
+        // The photos the read has values for, whatever else couldn't be read.
+        let had_read: std::collections::HashSet<PhotoId> =
+            read.iter().map(|(id, ..)| *id).collect();
         let ids: Vec<PhotoId> = reread
             .paths
             .keys()
@@ -657,6 +665,15 @@ impl LibraryCore {
             ready,
             &states,
         )?;
+        // Photos the write left as they were, rolled back or edited meanwhile.
+        let written_left: std::collections::HashSet<PhotoId> = read
+            .iter()
+            .filter(|(_, path, _)| {
+                written.changed.contains(path) || written.unreadable.iter().any(|(p, _)| p == path)
+            })
+            .map(|(id, ..)| *id)
+            .collect();
+        skipped.extend(written.unreadable.iter().cloned());
         report.unreadable.extend(written.unreadable);
         skipped.extend(
             written
@@ -717,13 +734,37 @@ impl LibraryCore {
                 details.push_str(&format!("{}: {why}", path.display()));
             }
         }
-        // Each file the read left as it was is listed until the user has seen it.
-        self.reread_left_out = report
-            .unreadable
-            .iter()
-            .chain(&skipped)
-            .map(|(path, why)| format!("{}: {why}", path.display()))
-            .collect();
+        // The photos the read left as they were, and those it read in part,
+        // are listed until the user has seen them, one line each.
+        let mut not_read: std::collections::BTreeMap<std::path::PathBuf, Vec<String>> =
+            Default::default();
+        for (path, why) in &skipped {
+            not_read.entry(path.clone()).or_default().push(why.clone());
+        }
+        let mut in_part: std::collections::BTreeMap<std::path::PathBuf, Vec<String>> =
+            Default::default();
+        for (id, file, why) in &reread.problems {
+            let Some(photo) = reread.paths.get(id) else {
+                continue;
+            };
+            let why = if file == photo {
+                why.clone()
+            } else {
+                format!("{}: {why}", file.display())
+            };
+            let partial = had_read.contains(id) && !left.contains(id) && !written_left.contains(id);
+            if partial {
+                in_part.entry(photo.clone()).or_default().push(why);
+            } else {
+                not_read.entry(photo.clone()).or_default().push(why);
+            }
+        }
+        let lines = |m: std::collections::BTreeMap<std::path::PathBuf, Vec<String>>| {
+            m.into_iter()
+                .map(|(path, why)| format!("{}: {}", path.display(), why.join("; ")))
+                .collect::<Vec<_>>()
+        };
+        self.reread_left_out = (lines(not_read), lines(in_part));
         if problems.is_empty() {
             self.messages.done_with_detail(summary.clone(), details);
         } else {
@@ -732,6 +773,22 @@ impl LibraryCore {
             self.messages.warn_with_detail(summary.clone(), details);
         }
         self.ui_signals.fields_reload = true;
+        // Undo puts back only the photos the read wrote: one it left keeps
+        // its values, ratings included, whatever is saved there later.
+        let wrote: std::collections::HashSet<PhotoId> = read
+            .iter()
+            .map(|(id, ..)| *id)
+            .chain(locations.iter().map(|(id, _)| *id))
+            .filter(|id| !written_left.contains(id))
+            .collect();
+        let mut before = before;
+        let mut after = after;
+        let mut ratings_before = ratings_before;
+        let mut ratings_after = ratings_after;
+        before.retain(|s| wrote.contains(&s.photo));
+        after.retain(|s| wrote.contains(&s.photo));
+        ratings_before.retain(|m| wrote.contains(&m.0));
+        ratings_after.retain(|m| wrote.contains(&m.0));
         if before != after || ratings_before != ratings_after || !edits_before.is_empty() {
             self.changes.descriptive.push(
                 DescriptiveCommand::new(

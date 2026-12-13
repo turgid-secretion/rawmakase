@@ -1355,7 +1355,7 @@ fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> a
             "{history:?}"
         );
     }
-    let Some(crate::app::Modal::ReadMetadataLeftOut(lines)) = e.modal.take() else {
+    let Some(crate::app::Modal::ReadMetadataLeftOut(lines, _)) = e.modal.take() else {
         panic!("B is not listed");
     };
     assert_eq!(
@@ -1413,7 +1413,7 @@ fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> a
     }
     assert!(matches!(
         e.modal.take(),
-        Some(crate::app::Modal::ReadMetadataLeftOut(lines)) if lines.len() == 1
+        Some(crate::app::Modal::ReadMetadataLeftOut(lines, _)) if lines.len() == 1
     ));
     Ok(())
 }

@@ -1251,22 +1251,37 @@ impl Editor {
         self.preview.clear_document();
         self.view.clear_document();
     }
-    /// The files the last Read Metadata from Files left as they were, and why,
-    /// until the user closes the list.
+    /// The photos the last Read Metadata from Files left as they were, and
+    /// those it read in part, with why, until the user closes the list.
     pub(in crate::app) fn read_metadata_left_out_window(&mut self, ctx: &egui::Context) {
-        let Some(crate::app::Modal::ReadMetadataLeftOut(lines)) = &self.modal else {
+        let Some(crate::app::Modal::ReadMetadataLeftOut(left, partial)) = &self.modal else {
             return;
         };
-        let n = lines.len();
-        let title = if n == 1 {
-            "1 photo wasn't read".to_string()
-        } else {
-            format!("{n} photos weren't read")
+        let photos = |n: usize| {
+            if n == 1 {
+                "1 photo".to_string()
+            } else {
+                format!("{n} photos")
+            }
         };
-        let detail = format!(
-            "They are left as they were, with their edits and History.\n\n{}",
-            lines.join("\n")
-        );
+        let title = if left.is_empty() {
+            format!("{} read in part", photos(partial.len()))
+        } else {
+            let were = if left.len() == 1 { "wasn't" } else { "weren't" };
+            format!("{} {were} read", photos(left.len()))
+        };
+        let mut detail = String::new();
+        if !left.is_empty() {
+            detail.push_str("Left as they were, with their edits and History:\n");
+            detail.push_str(&left.join("\n"));
+        }
+        if !partial.is_empty() {
+            if !detail.is_empty() {
+                detail.push_str("\n\n");
+            }
+            detail.push_str("Read in part; what couldn't be read was left as it was:\n");
+            detail.push_str(&partial.join("\n"));
+        }
         if confirm_modal(
             ctx,
             "read-metadata-left-out",

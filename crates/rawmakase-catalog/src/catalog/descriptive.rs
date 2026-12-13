@@ -263,16 +263,19 @@ impl Catalog {
         snapshots: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
     ) -> Result<()> {
-        self.restore_metadata_with_edits(snapshots, other, &[])
+        self.restore_metadata_with_edits(snapshots, other, &[], &[])
     }
     /// [`Self::restore_metadata`], also restoring `edits` in the same
     /// transaction when Read Metadata from Files replaced photos' develop
-    /// settings.
+    /// settings: each only while the photo's edit rows are still its side in
+    /// `expected` (the change's other side), so one saved elsewhere since
+    /// stays.
     pub fn restore_metadata_with_edits(
         &mut self,
         snapshots: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
         edits: &[super::edit_rows::EditRowSnapshot],
+        expected: &[super::edit_rows::EditRowSnapshot],
     ) -> Result<()> {
         self.db.write(|w| {
             for s in snapshots {
@@ -389,6 +392,11 @@ impl Catalog {
                 super::sidecar::enqueue_if_auto(w, &[s.photo], mask)?;
             }
             for edit in edits {
+                if let Some(expected) = expected.iter().find(|e| e.photo == edit.photo)
+                    && super::edit_rows::snapshot_edit_rows(&*w, edit.photo)? != *expected
+                {
+                    continue;
+                }
                 super::edit_rows::restore_edit_rows(w, edit)?;
             }
             Ok(())

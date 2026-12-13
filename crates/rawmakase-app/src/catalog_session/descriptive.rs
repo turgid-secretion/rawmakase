@@ -126,20 +126,22 @@ impl CatalogSession {
         other: &[MetadataSnapshot],
         ratings: &[(PhotoId, i32, i32, String)],
     ) -> Result<()> {
-        self.restore_descriptive_with_edits(values, other, ratings, &[])
+        self.restore_descriptive_with_edits(values, other, ratings, &[], &[])
     }
     /// [`Self::restore_descriptive`], also restoring raw edit rows in the same
-    /// transaction when Read Metadata from Files replaced develop settings.
+    /// transaction when Read Metadata from Files replaced develop settings,
+    /// while they are still `expected`.
     pub(crate) fn restore_descriptive_with_edits(
         &mut self,
         values: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
         ratings: &[(PhotoId, i32, i32, String)],
         edits: &[EditRowSnapshot],
+        expected: &[EditRowSnapshot],
     ) -> Result<()> {
         self.changed();
         self.catalog
-            .restore_metadata_with_edits(values, other, edits)?;
+            .restore_metadata_with_edits(values, other, edits, expected)?;
         self.note_sidecar_dirty();
         if !ratings.is_empty() {
             self.set_ratings(ratings)?;

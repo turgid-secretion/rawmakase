@@ -316,16 +316,18 @@ impl LibraryCore {
         other: &[MetadataSnapshot],
         ratings: &[Metadata],
     ) -> Result<()> {
-        self.restore_descriptive_with_edits(values, other, ratings, &[])
+        self.restore_descriptive_with_edits(values, other, ratings, &[], &[])
     }
     /// [`Self::restore_descriptive`], also restoring raw edit rows when Read
-    /// Metadata from Files replaced photos' develop settings.
+    /// Metadata from Files replaced photos' develop settings, while they are
+    /// still `expected`, the change's other side.
     pub(crate) fn restore_descriptive_with_edits(
         &mut self,
         values: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
         ratings: &[Metadata],
         edits: &[EditRowSnapshot],
+        expected: &[EditRowSnapshot],
     ) -> Result<()> {
         // A photo removed since (a virtual copy) is left out.
         let values: Vec<MetadataSnapshot> = values
@@ -345,7 +347,7 @@ impl LibraryCore {
             .cloned()
             .collect();
         self.session
-            .restore_descriptive_with_edits(&values, other, &ratings, &edits)?;
+            .restore_descriptive_with_edits(&values, other, &ratings, &edits, expected)?;
         if !edits.is_empty() {
             self.edits_changed(edits.iter().map(|e| e.photo));
         }

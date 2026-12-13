@@ -799,6 +799,7 @@ mod tests {
                 &done[0].after,
                 &done[0].ratings_before,
                 &done[0].edits_before,
+                &done[0].edits_after,
             )?;
         assert_eq!(exposure(&core, a, &paths[0]), 0.75);
         assert_eq!(steps(&core, a).len(), 4);

@@ -226,12 +226,13 @@ impl AppCore {
                 })
             }
             Command::Descriptive(change) => {
-                let (values, other, ratings, edits, place) = if redo {
+                let (values, other, ratings, edits, expected, place) = if redo {
                     (
                         &change.after,
                         &change.before,
                         &change.ratings_after,
                         &change.edits_after,
+                        &change.edits_before,
                         &change.place_after,
                     )
                 } else {
@@ -240,13 +241,15 @@ impl AppCore {
                         &change.after,
                         &change.ratings_before,
                         &change.edits_before,
+                        &change.edits_after,
                         &change.place_before,
                     )
                 };
                 let edited_ids: Vec<PhotoId> = edits.iter().map(|e| e.photo).collect();
                 let outcome =
                     self.apply_library_core(verb, &change.summary, place, None, |library| {
-                        library.restore_descriptive_with_edits(values, other, ratings, edits)
+                        library
+                            .restore_descriptive_with_edits(values, other, ratings, edits, expected)
                     });
                 if outcome == CoreUndoOutcome::Applied && !edited_ids.is_empty() {
                     CoreUndoOutcome::AppliedRefreshEdits(edited_ids)

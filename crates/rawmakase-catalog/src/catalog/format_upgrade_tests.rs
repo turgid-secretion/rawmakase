@@ -1100,6 +1100,67 @@ fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
     Ok(())
 }
 
+/// Undoing a read puts back the edit of a photo only while the photo still has
+/// the edit the read left: one saved elsewhere since keeps that edit.
+#[test]
+fn undoing_a_read_keeps_an_edit_saved_since() -> Result<()> {
+    let _cache = own_cache();
+    let mut f = Earlier::new(6, 2)?;
+    let mut cat = f.open()?;
+    let profile = large_profile(0.55);
+    let recipe = edit(&profile, 0.3);
+    let export = ExportOptions::default();
+    let identities = f
+        .photos
+        .iter()
+        .map(|(_, file)| crate::storage::Identity::read(file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let edits: Vec<EditToSave> = f
+        .photos
+        .iter()
+        .zip(&identities)
+        .map(|((id, file), identity)| EditToSave {
+            id: *id,
+            original: file.into(),
+            source: identity,
+            recipe: &recipe,
+            export: &export,
+            history: HistoryUpdate::Keep,
+        })
+        .collect();
+    let reads: Vec<_> = f
+        .photos
+        .iter()
+        .map(|(id, file)| (*id, file.clone(), FileMetadata::default()))
+        .collect();
+    let (_, changes) = cat.apply_file_metadata_with_edits(
+        &reads,
+        &[],
+        Merge::Overwrite,
+        None,
+        &edits,
+        Vec::new(),
+        &Default::default(),
+    )?;
+    assert_eq!(changes.len(), 2);
+    // Another window saves the first photo after the read.
+    let (first, file) = &f.photos[0];
+    cat.save_edit(
+        *first,
+        file,
+        &identities[0],
+        &edit(&profile, 2.5),
+        &export,
+        HistoryUpdate::Keep,
+    )?;
+    let (before, after): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+    cat.restore_metadata_with_edits(&[], &[], &before, &after)?;
+    assert_eq!(cat.load_edit(*first, file)?.unwrap().recipe.exposure, 2.5);
+    let (second, file) = &f.photos[1];
+    assert!(cat.load_edit(*second, file)?.is_none());
+    Ok(())
+}
+
 /// A profile removed from disk after its edit was saved: the edit reads back with
 /// it from the catalog, with nothing cached.
 #[test]

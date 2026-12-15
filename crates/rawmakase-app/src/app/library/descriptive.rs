@@ -53,9 +53,43 @@ type PhotoRead = (
     Option<FileSeen>,
 );
 
-/// The size and time of a photo's file as it was read (none: it was missing),
-/// checked again before what was read is written.
-type FileSeen = Option<crate::storage::Stamp>;
+/// A photo's file as it was read (none: it was missing), checked again before
+/// what was read is written.
+type FileSeen = Option<Seen>;
+
+/// What one stat tells of a file: its size and times and, on Unix, which file
+/// it is. A file moved over another, or written to, differs in one of them
+/// even with its size and modification time put back, except on Windows,
+/// where only a file moved over another is told apart that way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    node: (u64, u64, i64, i64),
+}
+
+/// What one stat tells of the file at `path`, or none if it is missing.
+fn seen(path: &std::path::Path) -> std::io::Result<FileSeen> {
+    let m = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    #[cfg(unix)]
+    let node = {
+        use std::os::unix::fs::MetadataExt;
+        (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+    };
+    Ok(Some(Seen {
+        size: m.len(),
+        modified: m.modified().ok(),
+        created: m.created().ok(),
+        #[cfg(unix)]
+        node,
+    }))
+}
 
 /// The History step a read adds to each photo whose file has develop settings.
 const FROM_METADATA: &str = "From Metadata";
@@ -163,14 +197,23 @@ fn convert(
 /// develop settings `develop` works out from their packet, given the file's
 /// identity. Nothing read from a file replaced while it was read is kept: the
 /// photo is listed as not read. A missing file's sidecar is read, but not its
-/// develop settings, which need the file.
+/// develop settings, which need the file: the photo is read in part.
 fn read_photo(
     path: &std::path::Path,
     read_file: impl FnOnce(&std::path::Path) -> FilesRead,
     develop: impl FnOnce(&crate::storage::Identity, &str) -> Option<Result<Converted, String>>,
 ) -> PhotoRead {
     let read = read_unchanged(path, |identity| {
-        let read = read_file(path);
+        let mut read = read_file(path);
+        if identity.is_none()
+            && let Some(r) = read.0.as_mut()
+            && r.develop.take().is_some()
+        {
+            read.1.unreadable.push((
+                path.to_path_buf(),
+                "its develop settings need the photo's file, which is missing".to_owned(),
+            ));
+        }
         // The file is opened again only when the camera's counts.
         let location = crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
             crate::catalog_session::exif_location(path)
@@ -179,10 +222,8 @@ fn read_photo(
             .0
             .as_ref()
             .and_then(|r| r.develop.as_deref())
-            .and_then(|packet| match identity {
-                Some(identity) => develop(identity, packet),
-                None => Some(Err("the photo's file is missing".to_owned())),
-            });
+            .zip(identity)
+            .and_then(|(packet, identity)| develop(identity, packet));
         (read, location, converted)
     });
     match read {
@@ -210,6 +251,7 @@ fn read_unchanged<T>(
             .downcast_ref::<std::io::Error>()
             .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     };
+    let before = seen(path)?;
     let identity = match crate::storage::Identity::read(path) {
         Ok(identity) => Some(identity),
         Err(e) if missing(&e) => None,
@@ -221,8 +263,11 @@ fn read_unchanged<T>(
         Err(e) if missing(&e) => None,
         Err(e) => return Err(e),
     };
-    ensure!(now == identity, "{CHANGED_WHILE_READ}");
-    Ok((value, identity.map(|i| i.stamp())))
+    ensure!(
+        now == identity && seen(path)? == before,
+        "{CHANGED_WHILE_READ}"
+    );
+    Ok((value, before))
 }
 
 /// Why a photo whose file changed while it was read is left as it was.
@@ -721,8 +766,8 @@ impl LibraryCore {
         // Each file left as it was, and why.
         let mut skipped = Vec::new();
         // A file replaced since it was read is left: what it held is no longer
-        // the photo's. Only its size and time are checked here, which reads
-        // none of it.
+        // the photo's. One stat checks it, which reads none of it (see
+        // `Seen` for what that can't tell).
         let photo_ids: std::collections::HashSet<PhotoId> = read
             .iter()
             .map(|(id, ..)| *id)
@@ -732,11 +777,13 @@ impl LibraryCore {
             let Some(path) = reread.paths.get(&id) else {
                 continue;
             };
-            let now = crate::storage::Stamp::read(path).ok();
-            if reread.seen.get(&id).is_none_or(|seen| *seen != now) {
-                skipped.push((path.clone(), CHANGED_WHILE_READ.to_owned()));
-                left.insert(id);
-            }
+            let why = match seen(path) {
+                Ok(now) if reread.seen.get(&id) == Some(&now) => continue,
+                Ok(_) => CHANGED_WHILE_READ.to_owned(),
+                Err(e) => format!("its file can't be checked ({e})"),
+            };
+            skipped.push((path.clone(), why));
+            left.insert(id);
         }
         let changed: Vec<PhotoId> = left.iter().copied().collect();
         for (id, path, _) in read

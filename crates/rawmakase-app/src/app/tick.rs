@@ -1382,6 +1382,52 @@ mod tests {
         Ok(())
     }
 
+    /// A file replaced after it is read, before what it held is written, is
+    /// left as it was and listed.
+    #[test]
+    fn a_file_replaced_before_its_read_is_written_is_left() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = std::fs::canonicalize(dir.path())?.join("photos");
+        std::fs::create_dir(&photos)?;
+        let raw = photos.join("a.ARW");
+        std::fs::write(&raw, b"synthetic raw")?;
+        let catalog_path = dir.path().join("replaced.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        // Written after the import, so only the read can give the rating.
+        std::fs::write(
+            photos.join("a.xmp"),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="2"/>
+                </rdf:RDF>
+            </x:xmpmeta>"#,
+        )?;
+        let (mut core, _) = headless_core(Instant::now());
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let library = core.library.as_mut().unwrap();
+        let a = library.session.photos()[0].id;
+        library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !library.poll_reread_batch() {
+            assert!(Instant::now() < deadline, "files were not read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::write(&raw, b"another synthetic raw")?;
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(library.photo(a).unwrap().rating, 0);
+        let (left, _) = library.take_reread_left_out();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].contains("changed while it was read"), "{left:?}");
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
     #[test]
     fn a_reads_undo_leaves_the_photos_it_skipped() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

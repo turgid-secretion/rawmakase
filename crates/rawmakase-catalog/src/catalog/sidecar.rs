@@ -703,6 +703,7 @@ impl Catalog {
             deletions,
             Vec::new(),
             &Default::default(),
+            &|_| None,
         )
         .map(|written| written.report)
     }
@@ -711,9 +712,16 @@ impl Catalog {
     /// photo's edit is saved after what its files hold, and one that can't be
     /// saved leaves that photo as it was, reported as one whose values can't
     /// be written. A photo whose [`Self::edit_state`] is no longer its value in
-    /// `states` is left as it was too, reported as changed. Also gives each
+    /// `states` is left as it was too, reported as changed. So is a photo for
+    /// which `files`, asked once the write holds the catalog's lock, gives
+    /// a file and why it can't be written, such as its file having changed
+    /// since it was read; reported as one whose values can't be written. Also gives each
     /// photo's edit rows the write changed, before and after, as the write
     /// found and left them: what Undo puts back; and the photos left, by id.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one read's checks, all in its write"
+    )]
     pub fn apply_file_metadata_with_edits(
         &mut self,
         reads: &[(PhotoId, PathBuf, FileMetadata)],
@@ -722,6 +730,7 @@ impl Catalog {
         deletions: Option<i64>,
         ready: Vec<super::PreparedEdit>,
         states: &std::collections::HashMap<PhotoId, u64>,
+        files: &dyn Fn(PhotoId) -> Option<(PathBuf, String)>,
     ) -> Result<FilesWritten> {
         let prepared: std::collections::HashMap<_, _> = ready
             .into_iter()
@@ -740,7 +749,21 @@ impl Catalog {
                 None => true,
             };
             let mut prepared = prepared;
-            for (id, path, read) in reads {
+            // Checked once no other write can come between the check and this.
+            let ids: std::collections::BTreeSet<PhotoId> = reads
+                .iter()
+                .map(|(id, ..)| *id)
+                .chain(locations.iter().map(|(id, _)| *id))
+                .collect();
+            for id in ids {
+                if let Some(why) = files(id) {
+                    report.unreadable.push(why);
+                    written.failed.push(id);
+                    left.insert(id);
+                }
+            }
+            let unchecked = left.clone();
+            for (id, path, read) in reads.iter().filter(|(id, ..)| !unchecked.contains(id)) {
                 let edit = prepared.remove(id);
                 // An edit worked out from a state the photo's edit has left since
                 // would overwrite what was saved in between.

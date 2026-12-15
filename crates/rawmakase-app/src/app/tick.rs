@@ -1402,7 +1402,7 @@ mod tests {
     fn read_one_photo(
         xmp_attrs: &str,
         before: impl FnOnce(&std::path::Path),
-        between: impl FnOnce(&std::path::Path),
+        between: impl FnOnce(&std::path::Path, &std::path::Path),
     ) -> anyhow::Result<OneRead> {
         let dir = tempfile::tempdir()?;
         let photos = std::fs::canonicalize(dir.path())?.join("photos");
@@ -1425,7 +1425,7 @@ mod tests {
         )?;
         before(&raw);
         let (mut core, _) = headless_core(Instant::now());
-        let opened = CatalogSession::open(&catalog_path.into())?;
+        let opened = CatalogSession::open(&catalog_path.clone().into())?;
         let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
         core.replace_library_core(lib);
         let library = core.library.as_mut().unwrap();
@@ -1436,7 +1436,7 @@ mod tests {
             assert!(Instant::now() < deadline, "files were not read");
             std::thread::sleep(Duration::from_millis(5));
         }
-        between(&raw);
+        between(&raw, &catalog_path);
         while library.reread.is_some() {
             assert!(Instant::now() < deadline, "reread did not finish");
             library.poll_reread();
@@ -1496,13 +1496,13 @@ mod tests {
         changed(read_one_photo(
             r#"xmp:Rating="2""#,
             |_| {},
-            |raw| std::fs::write(raw, b"another synthetic raw").unwrap(),
+            |raw, _| std::fs::write(raw, b"another synthetic raw").unwrap(),
         )?);
         // Another file of the same size and time moved over it.
         changed(read_one_photo(
             r#"xmp:Rating="2""#,
             |_| {},
-            |raw| {
+            |raw, _| {
                 let modified = std::fs::metadata(raw).unwrap().modified().unwrap();
                 let other = raw.with_extension("new");
                 std::fs::write(&other, b"synthetic RAW").unwrap();
@@ -1515,11 +1515,26 @@ mod tests {
                 std::fs::rename(&other, raw).unwrap();
             },
         )?);
+        // Rewritten while the write waits for another window's.
+        changed(read_one_photo(
+            r#"xmp:Rating="2""#,
+            |_| {},
+            |raw, catalog| {
+                let other = rusqlite::Connection::open(catalog).unwrap();
+                other.execute_batch("BEGIN IMMEDIATE").unwrap();
+                let raw = raw.to_path_buf();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    std::fs::write(raw, b"another synthetic raw").unwrap();
+                    other.execute_batch("ROLLBACK").unwrap();
+                });
+            },
+        )?);
         // Missing when read, there when written, at a time before 1970.
         changed(read_one_photo(
             r#"xmp:Rating="2""#,
             |raw| std::fs::remove_file(raw).unwrap(),
-            |raw| {
+            |raw, _| {
                 std::fs::write(raw, b"synthetic raw").unwrap();
                 std::fs::File::options()
                     .write(true)
@@ -1543,7 +1558,7 @@ mod tests {
         } = read_one_photo(
             r#"xmp:Rating="2" crs:HasSettings="True" crs:Exposure2012="+0.50""#,
             |raw| std::fs::remove_file(raw).unwrap(),
-            |_| {},
+            |_, _| {},
         )?;
         assert_eq!(rating, 2);
         assert!(!history, "no From Metadata step without the file");

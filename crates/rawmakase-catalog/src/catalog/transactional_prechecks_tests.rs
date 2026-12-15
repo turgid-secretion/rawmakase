@@ -834,6 +834,7 @@ fn read_metadata_edits_serialize_with_concurrent_writer() -> Result<()> {
                     .map(crate::catalog::PreparedEdit::new)
                     .collect::<Result<_>>()?,
                 &states,
+                &|_| None,
             )
         },
     )?;
@@ -916,6 +917,7 @@ fn a_read_whose_transaction_is_lost_writes_nothing_more() -> Result<()> {
         None,
         Vec::new(),
         &Default::default(),
+        &|_| None,
     );
     assert!(written.is_err());
     let check = Catalog::open(&catalog_path)?;
@@ -976,6 +978,7 @@ fn a_read_gives_the_metadata_its_write_changed() -> Result<()> {
         None,
         Vec::new(),
         &Default::default(),
+        &|_| None,
     )?;
     assert_eq!(written.metadata.len(), 1);
     let (before, after) = &written.metadata[0];

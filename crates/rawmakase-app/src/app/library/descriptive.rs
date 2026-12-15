@@ -765,31 +765,7 @@ impl LibraryCore {
         let mut left = std::collections::HashSet::new();
         // Each file left as it was, and why.
         let mut skipped = Vec::new();
-        // A file replaced since it was read is left: what it held is no longer
-        // the photo's. One stat checks it, which reads none of it (see
-        // `Seen` for what that can't tell).
-        let photo_ids: std::collections::HashSet<PhotoId> = read
-            .iter()
-            .map(|(id, ..)| *id)
-            .chain(locations.iter().map(|(id, _)| *id))
-            .collect();
-        for id in photo_ids {
-            let Some(path) = reread.paths.get(&id) else {
-                continue;
-            };
-            let why = match seen(path) {
-                Ok(now) if reread.seen.get(&id) == Some(&now) => continue,
-                Ok(_) => CHANGED_WHILE_READ.to_owned(),
-                Err(e) => format!("its file can't be checked ({e})"),
-            };
-            skipped.push((path.clone(), why));
-            left.insert(id);
-        }
-        let changed: Vec<PhotoId> = left.iter().copied().collect();
-        for (id, path, _) in read
-            .iter()
-            .filter(|(id, .., r)| r.develop.is_some() && !changed.contains(id))
-        {
+        for (id, path, _) in read.iter().filter(|(.., r)| r.develop.is_some()) {
             let why = match converted.remove(id) {
                 Some(Ok(c)) => match c.ready {
                     Ok(edit) => {
@@ -823,6 +799,18 @@ impl LibraryCore {
             reread.deletions,
             ready,
             &states,
+            &|id| {
+                // A file replaced since it was read is left: what it held is
+                // no longer the photo's. One stat checks it, which reads none
+                // of it (see `Seen` for what that can't tell).
+                let path = reread.paths.get(&id)?;
+                let why = match seen(path) {
+                    Ok(now) if reread.seen.get(&id) == Some(&now) => return None,
+                    Ok(_) => CHANGED_WHILE_READ.to_owned(),
+                    Err(e) => format!("its file can't be checked ({e})"),
+                };
+                Some((path.clone(), why))
+            },
         )?;
         let listed = written.listed;
         let crate::catalog::FilesWritten {

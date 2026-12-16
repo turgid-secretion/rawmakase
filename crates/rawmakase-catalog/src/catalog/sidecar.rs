@@ -418,7 +418,7 @@ pub struct FileMetadata {
     pub develop: Option<String>,
     /// Read from a sidecar alone, the photo's own file missing: the face
     /// regions that file may hold are unknown, so the catalog's are kept
-    /// unless the sidecar has some.
+    /// unless the sidecar has faces.
     pub sidecar_only: bool,
 }
 impl FileMetadata {
@@ -586,7 +586,12 @@ pub(super) fn apply(
     merge: Merge,
     regions: bool,
 ) -> Result<()> {
-    let regions = regions && !(read.sidecar_only && read.descriptive.faces.is_none());
+    let faces = read
+        .descriptive
+        .faces
+        .as_ref()
+        .is_some_and(|f| !f.is_empty());
+    let regions = regions && (faces || !read.sidecar_only);
     apply_descriptive(w, id, &read.descriptive, merge, regions)?;
     if let Some(develop) = &read.develop {
         super::edit_rows::write_sidecar_develop(w, id, develop, merge == Merge::Overwrite)?;

@@ -55,11 +55,11 @@ type PhotoRead = (
 
 /// A photo's files as they were read, checked again before what was read is
 /// written: its own file (none: it was missing) and, when that is missing,
-/// the sidecars read in its place.
+/// the sidecar read in its place (the first; others are ignored).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileSeen {
     original: Option<Seen>,
-    sidecars: Vec<(std::path::PathBuf, Option<Seen>)>,
+    sidecar: Option<(std::path::PathBuf, Option<Seen>)>,
 }
 
 /// What one stat tells of a file: its size, its times and which file it is
@@ -112,14 +112,15 @@ fn seen(path: &std::path::Path) -> std::io::Result<Option<Seen>> {
 /// What [`seen`] tells of the photo at `path`'s files.
 fn files_seen(path: &std::path::Path) -> std::io::Result<FileSeen> {
     let original = seen(path)?;
-    let sidecars = match original {
-        Some(_) => Vec::new(),
+    let sidecar = match original {
+        Some(_) => None,
         None => crate::catalog::sidecars(path)
             .into_iter()
-            .map(|sidecar| Ok((sidecar.clone(), seen(&sidecar)?)))
-            .collect::<std::io::Result<_>>()?,
+            .next()
+            .map(|sidecar| Ok::<_, std::io::Error>((sidecar.clone(), seen(&sidecar)?)))
+            .transpose()?,
     };
-    Ok(FileSeen { original, sidecars })
+    Ok(FileSeen { original, sidecar })
 }
 
 /// The History step a read adds to each photo whose file has develop settings.

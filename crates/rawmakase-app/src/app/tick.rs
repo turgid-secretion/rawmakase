@@ -1618,6 +1618,24 @@ mod tests {
         assert!(partial.is_empty(), "{partial:?}");
         assert_eq!(left.len(), 1, "{left:?}");
         assert_eq!(undone, None);
+        // A sidecar the read ignores, rewritten before the write: the read
+        // holds.
+        let OneRead { rating, left, .. } = read_one_photo(
+            r#"xmp:Rating="2""#,
+            |raw| {
+                std::fs::remove_file(raw).unwrap();
+                let mut both = raw.as_os_str().to_owned();
+                both.push(".xmp");
+                std::fs::copy(raw.with_extension("xmp"), both).unwrap();
+            },
+            |raw, _| {
+                let used = crate::catalog::sidecars(raw);
+                assert_eq!(used.len(), 2, "{used:?}");
+                std::fs::write(&used[1], "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>").unwrap();
+            },
+        )?;
+        assert_eq!(rating, 2);
+        assert!(left.is_empty(), "{left:?}");
         Ok(())
     }
 
@@ -1674,6 +1692,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(library.photo(a).unwrap().rating, 2);
+        assert_eq!(regions(library), 1);
+        // A sidecar whose regions are none of them faces has no faces either.
+        sidecar(
+            r#"<xmp:Rating>3</xmp:Rating><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Rex</mwg-rs:Name><mwg-rs:Type>Pet</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>"#,
+        )?;
+        library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(library.photo(a).unwrap().rating, 3);
         assert_eq!(regions(library), 1);
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())

@@ -749,21 +749,26 @@ impl Catalog {
                 None => true,
             };
             let mut prepared = prepared;
-            // Checked once no other write can come between the check and this.
-            let ids: std::collections::BTreeSet<PhotoId> = reads
-                .iter()
-                .map(|(id, ..)| *id)
-                .chain(locations.iter().map(|(id, _)| *id))
-                .collect();
-            for id in ids {
-                if let Some(why) = files(id) {
+            // Each photo's file is checked just before that photo is written,
+            // with no other catalog write able to come in between.
+            let mut checked = std::collections::HashSet::new();
+            let mut file_left =
+                |id: PhotoId, report: &mut SidecarReport, written: &mut FilesWritten| {
+                    if !checked.insert(id) {
+                        return false;
+                    }
+                    let Some(why) = files(id) else {
+                        return false;
+                    };
                     report.unreadable.push(why);
                     written.failed.push(id);
-                    left.insert(id);
+                    true
+                };
+            for (id, path, read) in reads {
+                if file_left(*id, &mut report, &mut written) {
+                    left.insert(*id);
+                    continue;
                 }
-            }
-            let unchecked = left.clone();
-            for (id, path, read) in reads.iter().filter(|(id, ..)| !unchecked.contains(id)) {
                 let edit = prepared.remove(id);
                 // An edit worked out from a state the photo's edit has left since
                 // would overwrite what was saved in between.
@@ -825,7 +830,10 @@ impl Catalog {
                 .iter()
                 .map(|m: &super::MetadataSnapshot| m.photo)
                 .collect();
-            for (id, location) in locations.iter().filter(|(id, _)| !left.contains(id)) {
+            for (id, location) in locations {
+                if left.contains(id) || file_left(*id, &mut report, &mut written) {
+                    continue;
+                }
                 if !snapped.contains(id) {
                     metadata.push(super::descriptive::metadata_snapshot(&*w, *id)?);
                 }

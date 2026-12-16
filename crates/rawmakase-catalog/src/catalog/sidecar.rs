@@ -751,18 +751,18 @@ impl Catalog {
             let mut prepared = prepared;
             // Each photo's file is checked just before that photo is written,
             // with no other catalog write able to come in between.
-            let mut checked = std::collections::HashSet::new();
+            // A photo is checked once: one refused stays refused.
+            let mut checked = std::collections::HashMap::new();
             let mut file_left =
                 |id: PhotoId, report: &mut SidecarReport, written: &mut FilesWritten| {
-                    if !checked.insert(id) {
-                        return false;
-                    }
-                    let Some(why) = files(id) else {
-                        return false;
-                    };
-                    report.unreadable.push(why);
-                    written.failed.push(id);
-                    true
+                    *checked.entry(id).or_insert_with(|| match files(id) {
+                        Some(why) => {
+                            report.unreadable.push(why);
+                            written.failed.push(id);
+                            true
+                        }
+                        None => false,
+                    })
                 };
             for (id, path, read) in reads {
                 if file_left(*id, &mut report, &mut written) {

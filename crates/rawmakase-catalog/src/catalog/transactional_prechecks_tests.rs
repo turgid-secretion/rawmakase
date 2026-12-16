@@ -1023,8 +1023,13 @@ fn a_read_checks_each_file_just_before_writing_its_photo() -> Result<()> {
         alt: None,
     };
     let written = cat.apply_file_metadata_with_edits(
-        &[(b, file_b, rated(2)), (a, file_a.clone(), rated(3))],
-        &[(a, location)],
+        // a twice: a photo refused stays refused.
+        &[
+            (b, file_b, rated(2)),
+            (a, file_a.clone(), rated(3)),
+            (a, file_a.clone(), rated(4)),
+        ],
+        &[(a, location.clone()), (a, location)],
         Merge::Overwrite,
         None,
         Vec::new(),
@@ -1035,6 +1040,13 @@ fn a_read_checks_each_file_just_before_writing_its_photo() -> Result<()> {
     assert_eq!(written.ratings.len(), 1);
     assert_eq!(written.ratings[0].1.0, b);
     assert!(written.metadata.iter().all(|(before, _)| before.photo != a));
+    let rating = cat
+        .photos()?
+        .into_iter()
+        .find(|p| p.id == a)
+        .unwrap()
+        .rating;
+    assert_eq!(rating, 0);
     assert_eq!(cat.metadata_snapshot(&[a])?[0].descriptive.location, None);
     Ok(())
 }

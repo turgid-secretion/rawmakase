@@ -1621,6 +1621,15 @@ mod tests {
         assert!(partial.is_empty(), "{partial:?}");
         assert_eq!(left.len(), 1, "{left:?}");
         assert_eq!(undone, None);
+        // Nor with a headline, which names files but isn't kept.
+        let OneRead { left, partial, .. } = read_one_photo(
+            r#"crs:HasSettings="True" crs:Exposure2012="+0.50"
+                xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Headline="Example""#,
+            |raw| std::fs::remove_file(raw).unwrap(),
+            |_, _| {},
+        )?;
+        assert!(partial.is_empty(), "{partial:?}");
+        assert_eq!(left.len(), 1, "{left:?}");
         // A sidecar the read ignores, rewritten before the write: the read
         // holds.
         let OneRead { rating, left, .. } = read_one_photo(

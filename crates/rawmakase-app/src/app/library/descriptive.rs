@@ -256,8 +256,10 @@ fn read_photo(
                     "its develop settings need the photo's file, which is missing".to_owned(),
                 ));
                 // Nothing else it could give: nothing of it is read. Faces
-                // People can't keep don't count.
+                // People can't keep, and the place it names (only ever used
+                // to name files), don't count.
                 let mut kept = r.descriptive.clone();
+                kept.place = Default::default();
                 if !crate::catalog::names_a_face(&kept) {
                     kept.faces = None;
                 }

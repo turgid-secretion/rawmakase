@@ -1705,6 +1705,18 @@ mod tests {
         }
         assert_eq!(library.photo(a).unwrap().rating, 3);
         assert_eq!(regions(library), 1);
+        // Nor does one whose faces have no names, which People can't keep.
+        sidecar(
+            r#"<xmp:Rating>4</xmp:Rating><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name> </mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.2" stArea:y="0.2" stArea:w="0.1" stArea:h="0.1" stArea:unit="normalized"/><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>"#,
+        )?;
+        library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(library.photo(a).unwrap().rating, 4);
+        assert_eq!(regions(library), 1);
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())
     }

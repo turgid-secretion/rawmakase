@@ -79,6 +79,24 @@ struct Seen {
 
 /// What one stat tells of the file at `path`, or none if it is missing.
 fn seen(path: &std::path::Path) -> std::io::Result<Option<Seen>> {
+    // On Windows the file is opened once, for no access, and all of it read
+    // from that handle: nothing can come between its times and its id.
+    #[cfg(windows)]
+    let (m, id) = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = match std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let id = rawmakase_fs::handle_id(&file).map_err(std::io::Error::other)?;
+        (file.metadata()?, id)
+    };
+    #[cfg(not(windows))]
     let m = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -88,15 +106,6 @@ fn seen(path: &std::path::Path) -> std::io::Result<Option<Seen>> {
     let node = {
         use std::os::unix::fs::MetadataExt;
         (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
-    };
-    #[cfg(windows)]
-    let id = {
-        use std::os::windows::fs::OpenOptionsExt;
-        let file = std::fs::OpenOptions::new()
-            .access_mode(0)
-            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path)?;
-        rawmakase_fs::handle_id(&file).map_err(std::io::Error::other)?
     };
     Ok(Some(Seen {
         size: m.len(),

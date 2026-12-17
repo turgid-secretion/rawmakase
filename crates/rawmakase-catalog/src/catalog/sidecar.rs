@@ -418,7 +418,7 @@ pub struct FileMetadata {
     pub develop: Option<String>,
     /// Read from a sidecar alone, the photo's own file missing: the face
     /// regions that file may hold are unknown, so the catalog's are kept
-    /// unless the sidecar has faces.
+    /// unless the sidecar has named faces.
     pub sidecar_only: bool,
 }
 impl FileMetadata {
@@ -586,11 +586,11 @@ pub(super) fn apply(
     merge: Merge,
     regions: bool,
 ) -> Result<()> {
-    let faces = read
-        .descriptive
-        .faces
-        .as_ref()
-        .is_some_and(|f| !f.is_empty());
+    // A face People keeps, as `people::import_regions` keeps one: named.
+    let faces = read.descriptive.faces.as_ref().is_some_and(|f| {
+        f.iter()
+            .any(|r| !crate::metadata::keyword_name(&r.name).is_empty())
+    });
     let regions = regions && (faces || !read.sidecar_only);
     apply_descriptive(w, id, &read.descriptive, merge, regions)?;
     if let Some(develop) = &read.develop {

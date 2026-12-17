@@ -255,8 +255,13 @@ fn read_photo(
                     path.to_path_buf(),
                     "its develop settings need the photo's file, which is missing".to_owned(),
                 ));
-                // Develop settings alone: nothing of it is read.
-                if r.descriptive == Default::default() {
+                // Nothing else it could give: nothing of it is read. Faces
+                // People can't keep don't count.
+                let mut kept = r.descriptive.clone();
+                if !crate::catalog::names_a_face(&kept) {
+                    kept.faces = None;
+                }
+                if kept == Default::default() {
                     read.0 = None;
                 }
             }

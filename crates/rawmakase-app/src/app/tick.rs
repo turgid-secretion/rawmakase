@@ -1601,7 +1601,8 @@ mod tests {
         assert_eq!(partial.len(), 1, "{partial:?}");
         assert!(partial[0].contains("missing"), "{partial:?}");
         assert_eq!(undone, Some(0));
-        // Only develop settings, which need the file: nothing is read.
+        // Only develop settings, which need the file, and a face with no
+        // name, which People can't keep: nothing is read.
         let OneRead {
             rating,
             history,
@@ -1609,7 +1610,9 @@ mod tests {
             partial,
             undone,
         } = read_one_photo(
-            r#"crs:HasSettings="True" crs:Exposure2012="+0.50""#,
+            r#"crs:HasSettings="True" crs:Exposure2012="+0.50"
+                xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+                xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#"><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions></rdf:Description><rdf:Description rdf:about="""#,
             |raw| std::fs::remove_file(raw).unwrap(),
             |_, _| {},
         )?;

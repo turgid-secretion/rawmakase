@@ -416,7 +416,20 @@ pub struct FileMetadata {
     pub descriptive: Read,
     /// Raw XMP packet holding unapplied `crs:*` develop settings, when present.
     pub develop: Option<String>,
+    /// Read from a sidecar alone, the photo's own file missing: the face
+    /// regions that file may hold are unknown, so the catalog's are kept
+    /// unless the sidecar has named faces.
+    pub sidecar_only: bool,
 }
+/// Whether `read` has a face People keeps, as `people::import_regions` keeps
+/// one: named.
+pub fn names_a_face(read: &Read) -> bool {
+    read.faces.as_ref().is_some_and(|f| {
+        f.iter()
+            .any(|r| !crate::metadata::keyword_name(&r.name).is_empty())
+    })
+}
+
 impl FileMetadata {
     /// Each descriptive field and the develop packet from `self`, else from
     /// `fallback` (a sidecar wins over embedded XMP).
@@ -424,6 +437,7 @@ impl FileMetadata {
         Self {
             descriptive: self.descriptive.or(fallback.descriptive),
             develop: self.develop.or(fallback.develop),
+            sidecar_only: self.sidecar_only || fallback.sidecar_only,
         }
     }
 }
@@ -432,6 +446,7 @@ impl From<Read> for FileMetadata {
         Self {
             descriptive,
             develop: None,
+            sidecar_only: false,
         }
     }
 }
@@ -533,6 +548,7 @@ pub(in crate::catalog) fn read_file_listed(
             Some(FileMetadata {
                 descriptive: s_desc.or(i_desc),
                 develop,
+                sidecar_only: false,
             })
         }
         (Some((descriptive, dev)), None) => Some(FileMetadata {
@@ -541,6 +557,7 @@ pub(in crate::catalog) fn read_file_listed(
                 DevelopXmp::Present(xmp) => Some(xmp),
                 DevelopXmp::Absent | DevelopXmp::Suppressed => None,
             },
+            sidecar_only: false,
         }),
         (None, Some((descriptive, dev))) => Some(FileMetadata {
             descriptive,
@@ -552,6 +569,7 @@ pub(in crate::catalog) fn read_file_listed(
                     DevelopXmp::Absent | DevelopXmp::Suppressed => None,
                 }
             },
+            sidecar_only: false,
         }),
         (None, None) => None,
     };
@@ -577,6 +595,8 @@ pub(super) fn apply(
     merge: Merge,
     regions: bool,
 ) -> Result<()> {
+    let faces = names_a_face(&read.descriptive);
+    let regions = regions && (faces || !read.sidecar_only);
     apply_descriptive(w, id, &read.descriptive, merge, regions)?;
     if let Some(develop) = &read.develop {
         super::edit_rows::write_sidecar_develop(w, id, develop, merge == Merge::Overwrite)?;
@@ -703,6 +723,7 @@ impl Catalog {
             deletions,
             Vec::new(),
             &Default::default(),
+            &|_| None,
         )
         .map(|written| written.report)
     }
@@ -711,9 +732,16 @@ impl Catalog {
     /// photo's edit is saved after what its files hold, and one that can't be
     /// saved leaves that photo as it was, reported as one whose values can't
     /// be written. A photo whose [`Self::edit_state`] is no longer its value in
-    /// `states` is left as it was too, reported as changed. Also gives each
+    /// `states` is left as it was too, reported as changed. So is a photo for
+    /// which `files`, asked once the write holds the catalog's lock, gives
+    /// a file and why it can't be written, such as its file having changed
+    /// since it was read; reported as one whose values can't be written. Also gives each
     /// photo's edit rows the write changed, before and after, as the write
     /// found and left them: what Undo puts back; and the photos left, by id.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one read's checks, all in its write"
+    )]
     pub fn apply_file_metadata_with_edits(
         &mut self,
         reads: &[(PhotoId, PathBuf, FileMetadata)],
@@ -722,6 +750,7 @@ impl Catalog {
         deletions: Option<i64>,
         ready: Vec<super::PreparedEdit>,
         states: &std::collections::HashMap<PhotoId, u64>,
+        files: &dyn Fn(PhotoId) -> Option<(PathBuf, String)>,
     ) -> Result<FilesWritten> {
         let prepared: std::collections::HashMap<_, _> = ready
             .into_iter()
@@ -740,7 +769,33 @@ impl Catalog {
                 None => true,
             };
             let mut prepared = prepared;
+            // A photo read is given its location with the rest of it.
+            let mut located = std::collections::HashMap::new();
+            for (id, location) in locations {
+                located.entry(*id).or_insert(location);
+            }
+            let read_ids: std::collections::HashSet<PhotoId> =
+                reads.iter().map(|(id, ..)| *id).collect();
+            // Each photo's file is checked just before that photo is written,
+            // with no other catalog write able to come in between.
+            // A photo is checked once: one refused stays refused.
+            let mut checked = std::collections::HashMap::new();
+            let mut file_left =
+                |id: PhotoId, report: &mut SidecarReport, written: &mut FilesWritten| {
+                    *checked.entry(id).or_insert_with(|| match files(id) {
+                        Some(why) => {
+                            report.unreadable.push(why);
+                            written.failed.push(id);
+                            true
+                        }
+                        None => false,
+                    })
+                };
             for (id, path, read) in reads {
+                if file_left(*id, &mut report, &mut written) {
+                    left.insert(*id);
+                    continue;
+                }
                 let edit = prepared.remove(id);
                 // An edit worked out from a state the photo's edit has left since
                 // would overwrite what was saved in between.
@@ -765,6 +820,9 @@ impl Catalog {
                     let ratings_before = super::ratings_in(w, *id)?;
                     let metadata_before = super::descriptive::metadata_snapshot(&*w, *id)?;
                     apply(w, *id, read, merge, regions)?;
+                    if let Some(location) = located.get(id) {
+                        super::descriptive::fill_location(w, *id, location)?;
+                    }
                     let ratings_after = super::ratings_in(w, *id)?;
                     if let Some(checked) = &checked {
                         super::edit_rows::write_edit_sharing(w, checked, &edited_at, &mut assets)?;
@@ -797,13 +855,14 @@ impl Catalog {
                     }
                 }
             }
-            // A photo left as it was gets no location either.
-            let snapped: std::collections::HashSet<PhotoId> = metadata
-                .iter()
-                .map(|m: &super::MetadataSnapshot| m.photo)
-                .collect();
-            for (id, location) in locations.iter().filter(|(id, _)| !left.contains(id)) {
-                if !snapped.contains(id) {
+            // A photo with only a location gets it now, once its file is
+            // checked; a photo left as it was gets none.
+            let mut snapped = std::collections::HashSet::new();
+            for (id, location) in locations {
+                if read_ids.contains(id) || file_left(*id, &mut report, &mut written) {
+                    continue;
+                }
+                if snapped.insert(*id) {
                     metadata.push(super::descriptive::metadata_snapshot(&*w, *id)?);
                 }
                 super::descriptive::fill_location(w, *id, location)?;
